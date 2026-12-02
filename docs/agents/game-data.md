@@ -307,10 +307,11 @@ as below, and records them in the model's `recipe.json`. A map with no file is
 drawn with neither drops, damage, players nor UI, with a warning naming the
 file. `configs/synthetic/10003061.json` is one judged by eye. Our character
 comes from `configs/synthetic/my_character.json`, gitignored because its name
-is the maintainer's: `name`, `outfit` (`Outfit`'s fields, item IDs), and
+is the player's: `name`, `outfit` (`Outfit`'s fields, item IDs), and
 optionally `tag` and `share`. The model's recipe records the outfit and only
 that a name was set, a rerun reads the name from the file again, and the
-samples black out our tag.
+samples black out our tag. `docs/agents/map-models.md` walks a player through
+writing it, and through training a map's model.
 
 - **Spots.** Each of the map's `mob` spawns has a spot (`spots`): the extent
   of its foothold chain (`prev`/`next`, walls skipped) inside its
