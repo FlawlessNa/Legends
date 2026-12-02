@@ -299,12 +299,31 @@ def test_a_cell_is_seen_when_its_middle_is_in_the_play_area_with_a_camera(
     assert found.next() == pytest.approx((643, 0.0), abs=1)
 
 
-def test_the_first_destination_before_anything_is_seen_is_the_nearest_cell(
+def test_the_first_destination_before_anything_is_seen_is_the_nearest_other_cell(
     scene: Any,  # noqa: ANN401
 ) -> None:
+    # In the cell from 286 to 429: the nearest other one is at 500 (#689).
     found = scene(here=(360.0, 0.0), camera=None)
 
-    assert found.next() == pytest.approx((357.14, 0.0), abs=0.01)
+    assert found.next() == pytest.approx((500.0, 0.0), abs=0.01)
+
+
+def test_looking_around_an_area_all_on_screen_moves_on_from_the_cell_it_is_in(
+    scene: Any,  # noqa: ANN401
+) -> None:
+    """
+    #689: every cell seen on every refresh, so every cell ties; the nearest
+    was the character's own, and it never moved on.
+    """
+    found = scene(here=(500.0, 0.0), camera=None)
+    found.camera = Camera(-1000, -1500, 1.0, 2.0, (3000, 2000))  # all of it
+    first = found.next()
+    found.move(first)
+
+    second = found.next()
+
+    assert second != first
+    assert [p["why"] for p in found.picked()] == ["look_around", "look_around"]
 
 
 # --- when it picks ------------------------------------------------------------------
@@ -323,17 +342,19 @@ def test_it_keeps_its_destination_until_arrival_then_stands_and_looks_every_0_75
     assert (found.looks, found.arrivals()) == (1, 0)
 
     # Within 64 px: arrived, recorded once, and a look; the spot still reaches
-    # its three mobs, so the character stands there.
+    # its three mobs, so the character stands there: where it is, so no walk
+    # is planned for the last 10 px (#689).
     found.move((250.0, 0.0))
-    assert found.next() == (240.0, 0.0)
+    assert found.next() == (250.0, 0.0)
     assert (found.looks, found.arrivals()) == (2, 1)
 
-    # Standing: a look at most every 0.75 s.
+    # Standing: a look at most every 0.75 s; pushed a few px, it stands there.
     found.clock.now = 0.5
-    assert found.next() == (240.0, 0.0)
+    found.move((255.0, 0.0))
+    assert found.next() == (255.0, 0.0)
     assert found.looks == 2
     found.clock.now = 0.8
-    assert found.next() == (240.0, 0.0)
+    assert found.next() == (255.0, 0.0)
     assert (found.looks, found.arrivals()) == (3, 1)
     assert len(found.picked()) == 1  # no refresh that kept it said anything
 

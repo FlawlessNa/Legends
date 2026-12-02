@@ -27,6 +27,13 @@ fires is kept, and the character stands there, looking at most every
 `LOOK_EVERY`. A destination no longer allowed (off `AREA_STRETCHES`, or within
 `NEAR` of a settled player) is replaced at once.
 
+**Standing is no walk** (#689). While the character stands within `ARRIVAL`
+of its destination, `DESTINATION` is where it stands (where that is allowed),
+so no Path walks it the last few px: each such walk overshot, and the next walked back, so it
+tapped left and right for as long as it stood. Looking around breaks a tie
+away from the cell the character is in: in an area small enough to be all on
+screen every cell ties, and the nearest was always its own.
+
 **Crowded out.** Once someone has settled and no cell is free of them
 (`free_share` 0), the destination is the character's last sure position, the one
 destination that need not be on a stretch.
@@ -282,13 +289,16 @@ class HuntingAreaSource:
             self._arrived = True
             self.provider.target_reached(here, destination)
         elif now - self._looked_at < self.LOOK_EVERY:
-            return destination
+            return self._stand(here, destination, stretches, others)
         look = self._look(now, others)
         if look.sighted and fires(
             destination, look.mobs, self._attacks(), scale=look.scale
         ):
-            return destination
-        return self._pick(here, now, stretches, others, look)
+            return self._stand(here, destination, stretches, others)
+        picked = self._pick(here, now, stretches, others, look)
+        if picked == destination:
+            return self._stand(here, destination, stretches, others)
+        return picked
 
     def abandon(self) -> Point:
         """
@@ -424,7 +434,10 @@ class HuntingAreaSource:
     def _least_seen(
         self, here: Point | None, stretches: Sequence[Stretch], others: Sequence[Point]
     ) -> Point:
-        """The middle of the free cell seen least recently, the nearest on a tie."""
+        """
+        The middle of the free cell seen least recently; on a tie, the nearest
+        that the character is not in.
+        """
         start = here or self._last_sure
         free = free_cells(stretches, others)
         assert free, "a pick is made only while a cell is free"
@@ -432,10 +445,24 @@ class HuntingAreaSource:
             free,
             key=lambda c: (
                 self._seen.get(c.middle, -math.inf),
+                start is not None and on_stretches(start, (c,)),
                 0.0 if start is None else math.dist(c.middle, start),
             ),
         )
         return cell.middle
+
+    def _stand(
+        self,
+        here: Point,
+        destination: Point,
+        stretches: Sequence[Stretch],
+        others: Sequence[Point],
+    ) -> Point:
+        """
+        Where the character stands at `destination`: where it is, so no walk
+        is planned, when that is allowed; else the destination itself.
+        """
+        return here if self._allowed(here, stretches, others) else destination
 
     def _allowed(
         self, destination: Point, stretches: Sequence[Stretch], others: Sequence[Point]
