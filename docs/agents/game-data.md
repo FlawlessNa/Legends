@@ -284,7 +284,7 @@ with Catalogue.latest() as cat:
         rng,
         drops=Drops({"meso:9000000": 0.6, "item:4000014": 0.4}),
         damage=Damage(values=(50, 350)),
-        players=Players(count=(0, 3)),
+        players=Players(count=(4, 12)),
         own=Own(Outfit(skin=2, face=21001, weapon=1402002), "OurName"),
     )
     scene.image              # (768, 1366, 3) RGB
@@ -366,9 +366,10 @@ samples black out our tag.
   naming it. The layout constants (the slot, the rise, the overlap, the
   jitter) are first guesses, in `game_data/scenes/occluders.py`, to be judged
   by eye.
-- **Players** (`Players(count=(0, 3), styled=0.2, climbing=0.15)`). A count
-  drawn in `count`, each from `Wardrobe.draw` ("Composing a player"). A
-  `climbing` share hang on a rope or ladder in view, when there is one, in
+- **Players** (`Players(count=(4, 12), styled=0.2, climbing=0.15)`). A count
+  drawn in `count`, more than a map usually holds on purpose (players vary far
+  more than mobs, so a model needs to see many), each from `Wardrobe.draw`
+  ("Composing a player"). A `climbing` share hang on a rope or ladder in view, when there is one, in
   its `ladder` or `rope` pose, their feet between its ends. The others stand
   on one of the map's footholds in view (walls aside), drawn by its columns in
   view, at its height, in any pose but climbing. Each has a made-up name (4 to

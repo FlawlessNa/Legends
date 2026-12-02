@@ -13,7 +13,7 @@
     "values": [50, 350],
     "sets": ["NoRed0", "NoCri0"]
   },
-  "players": {"count": [0, 3], "styled": 0.2, "climbing": 0.15},
+  "players": {"count": [4, 12], "styled": 0.2, "climbing": 0.15},
   "interface": {
     "elements": ["status_bar", "minimap", "quick_slots", "chat"],
     "client": [1920, 1080],

@@ -44,8 +44,12 @@ CHARACTER: Final = "Character"
 MY_CHARACTER: Final = "MyCharacter"
 """Our character's class."""
 
-PLAYERS: Final = (0, 3)
-"""The fewest and most players in a scene, ours not counted."""
+PLAYERS: Final = (4, 12)
+"""
+The fewest and most players in a scene, ours not counted. More than a map
+usually holds, on purpose: players vary far more than mobs do, and a model
+sees more of them this way.
+"""
 
 STYLED: Final = 0.2
 """The share of players whose tag is one of `UI/NameTag.img`'s styles."""
