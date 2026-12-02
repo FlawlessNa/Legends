@@ -19,6 +19,7 @@ RNG = np.random.default_rng(636)
 WIDTH, HEIGHT = 500, 320
 WINDOW = (140, 30)
 SLOT = (101, 89)
+SHIELD = (134, 89)
 ORIGIN = (0, 31)
 
 
@@ -50,6 +51,7 @@ def reader() -> EquipmentReader:
         BACKGROUND,
         SLOT,
         [(WEAPONS[i], icon) for i, icon in ICONS.items()],
+        slots=[SLOT, SHIELD],
     )
 
 
@@ -101,6 +103,18 @@ def test_items_over_the_window_do_not_hide_it(reader: EquipmentReader) -> None:
     frame = window_frame(1302000)
     x, y = WINDOW
     frame.pixels[y + 30 : y + 180, x + 15 : x + 155] = 200
+
+    assert reader.find_window(frame.pixels) == WINDOW
+
+
+def test_a_mark_over_a_slot_reaching_the_border_does_not_hide_it(
+    reader: EquipmentReader,
+) -> None:
+    """A two-handed weapon draws `canvas:disabled0` over the shield slot, whose
+    square reaches into the window's right border."""
+    frame = window_frame(1402000)
+    x, y = WINDOW[0] + SHIELD[0], WINDOW[1] + SHIELD[1]
+    frame.pixels[y : y + SLOT_SIZE, x : x + SLOT_SIZE] = 120
 
     assert reader.find_window(frame.pixels) == WINDOW
 
