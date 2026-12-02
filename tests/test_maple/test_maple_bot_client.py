@@ -19,15 +19,16 @@ from maple.bots import map_mobs, maple_bot
 from maple.bots.map_setting import is_auto
 from maple.bots.maple_bot import MapleBot
 from maple.decision_makers.mobs_hitting import MobsHitting
-from maple.decision_makers.providers import MOBS
+from maple.decision_makers.providers import MOBS, CharacterProvider
 from maple.launchers.profile import ProfileError
+from maple.model.characters import Bishop
 from maple.model.mechanics.physics import Calibration
 from maple.model.world import MinimapTransform, WorldMap
 from maple.screen import client
 from maple.screen.map_identification import MapCanvas, MapCanvases
 from maple.screen.minimap import MINIMAP, minimap_canvas_path
 from maple.screen.minimap_title import MINIMAP_TITLE_READER
-from maple.screen.position import PositionFusion
+from maple.screen.position import NameTagFinder, PositionFusion
 from maple.screen.sprites import (
     FRAME_CHECK,
     Declaration,
@@ -270,10 +271,11 @@ def _bot(**settings: Any) -> _Bot:  # noqa: ANN401 - profile settings
 
 
 class _Start:
-    """What `child_init` loaded and checked, up to the first reader attribute,
-    where it stops."""
+    """What `child_init` loaded and checked, up to the character's Provider,
+    the first built after the map's, where it stops unless `stop` is False.
+    No model is registered."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, stop: bool = True) -> None:
         self.readers: list[Declaration] = []
         self.profiles: list[Profile] = []
         self.checked = 0
@@ -281,11 +283,13 @@ class _Start:
         monkeypatch.setattr(maple_bot, "load_reader_sprites", self._load)
         monkeypatch.setattr(MapleBot, "_check_map_at_start", self._check)
         monkeypatch.setattr(client, "find_window", lambda *_: 4242)
-        monkeypatch.setattr(
-            maple_bot.InGameDetectionVisuals,
-            "register_models",
-            lambda *_: (_ for _ in ()).throw(_Stop()),
-        )
+        visuals = maple_bot.InGameDetectionVisuals
+        monkeypatch.setattr(visuals, "register_models", lambda *_: None)
+        monkeypatch.setattr(visuals, "register_cache_id", lambda *_: None)
+        if stop:
+            monkeypatch.setattr(
+                CharacterProvider, "setup", lambda *_: (_ for _ in ()).throw(_Stop())
+            )
 
     def _load(self, readers: Sequence[Declaration], profile: Profile) -> ReaderSprites:
         self.readers = list(readers)
@@ -342,14 +346,7 @@ def test_auto_loads_the_titles_glyphs_and_publishes_the_map_identified(
 
 
 def _until_current_mobs(monkeypatch: pytest.MonkeyPatch) -> _Start:
-    start = _Start(monkeypatch)
-    monkeypatch.setattr(
-        maple_bot.InGameDetectionVisuals, "register_models", lambda *_: None
-    )
-    monkeypatch.setattr(
-        maple_bot.InGameDetectionVisuals, "register_cache_id", lambda *_: None
-    )
-    return start
+    return _Start(monkeypatch, stop=False)
 
 
 def test_current_mobs_are_the_maps_mobs_by_detection_class(
@@ -419,6 +416,14 @@ def test_child_init_builds_the_world_map_from_the_map_id_it_publishes(
         return _world_map(map_id, minimap)
 
     physics = {"walkSpeed": 125.0, "jumpSpeed": 555.0}
+    finder = NameTagFinder()
+    asked: list[int] = []
+
+    def character_finder(cls: type, cache_id: int) -> NameTagFinder:
+        asked.append(cache_id)
+        return finder
+
+    monkeypatch.setattr(Bishop, "character_finder", classmethod(character_finder))
     monkeypatch.setattr(maple_bot.WorldMap, "load", load)
     monkeypatch.setattr(maple_bot, "game_physics", lambda: physics)
     monkeypatch.setattr(maple_bot, "FrameCheck", lambda sprites: object())
@@ -435,7 +440,12 @@ def test_child_init_builds_the_world_map_from_the_map_id_it_publishes(
     if minimap is None:
         assert bot.data.position_fusion is None
     else:
-        assert isinstance(bot.data.position_fusion, PositionFusion)
+        # With the character's finder: our tag, behind its model's
+        # `MyCharacter` class when it has one (#680).
+        fusion = bot.data.position_fusion
+        assert isinstance(fusion, PositionFusion)
+        assert fusion._finder is finder  # pyright: ignore[reportPrivateUsage]
+        assert asked == [4242]
 
 
 # --- The check itself, on synthetic frames ------------------------------------

@@ -358,6 +358,98 @@ def test_a_map_without_a_minimap_has_no_fusion() -> None:
         PositionFusion.for_map(world_map)
 
 
+# --- our box on screen (#680) -------------------------------------------------
+
+
+def boxed(
+    feet: tuple[float, float], source: str = "name tag", own: bool = False
+) -> CharacterSighting:
+    """A sighting at these virtual feet, with `CAMERA` at 1:1, and a box
+    around them in client px."""
+    x, y = feet[0] - CAMERA.x, feet[1] - CAMERA.y
+    box = (round(x) - 20, round(y) - 60, round(x) + 20, round(y))
+    return CharacterSighting((x, y), source, 0.9, own, box)
+
+
+def test_a_fused_read_keeps_the_chosen_characters_box_in_client_px() -> None:
+    ours, theirs = boxed((612, 336), own=True), boxed((598, 336))
+    reader, _ = fusion(Finder(Reading.read([theirs, ours], AT), knows=True))
+    assert reader.last is None  # before the first read
+
+    result = reader.read(screen(), minimap())
+
+    assert placed(result.position)[2] is PositionSource.FUSED
+    assert result.box == ours.box
+    assert reader.last is result
+
+
+@pytest.mark.parametrize(
+    "feet",
+    [
+        [(FEET[0] - 31, FEET[1] - 4)],  # the reads disagree
+        [(598, 336), (612, 336)],  # two, and no telling which is ours
+        [(900, 336)],  # none by the minimap's
+    ],
+)
+def test_a_coarse_read_keeps_no_box(feet: list[tuple[float, float]]) -> None:
+    finder = Finder(Reading.read([boxed(f) for f in feet], AT))
+    reader, _ = fusion(finder)
+
+    result = reader.read(screen(), minimap())
+
+    assert placed(result.position)[2] is PositionSource.COARSE
+    assert result.box is None
+    assert reader.last is result
+
+
+def test_an_unsure_read_keeps_no_box() -> None:
+    reader, _ = fusion(Finder(Reading.read([boxed((608, 340))], AT)))
+
+    result = reader.read(screen(), minimap(Reading.unsure(AT, "canvas not found")))
+
+    assert result.position.status is Status.UNSURE
+    assert result.box is None
+    assert reader.last is result
+
+
+def test_a_my_character_sighting_is_ours_by_the_model() -> None:
+    """#680: the model's `MyCharacter` box, marked ours, chosen among the
+    characters by the minimap's like our tag, and its box kept."""
+    ours = boxed((612, 336), "yolo", own=True)
+    finder = Finder(Reading.read([boxed((598, 336), "yolo"), ours], AT), knows=True)
+
+    result = fusion(finder)[0].read(screen(), minimap())
+
+    assert placed(result.position) == (612, 336, PositionSource.FUSED)
+    assert result.position.detail == "ours by the model's MyCharacter class"
+    assert result.box == ours.box
+
+
+@pytest.mark.parametrize("feet", [(FEET[0] - 31, FEET[1] - 4), (600, 368)])
+def test_a_my_character_sighting_that_disagrees_with_the_minimap_is_not_ours(
+    feet: tuple[float, float],
+) -> None:
+    """C-NOGUESS: the model saying it is ours doesn't spare it the
+    cross-check. Two canvas px off: the minimap's position, coarse, no box."""
+    finder = Finder(Reading.read([boxed(feet, "yolo", own=True)], AT), knows=True)
+
+    result = fusion(finder)[0].read(screen(), minimap())
+
+    assert placed(result.position) == (*FEET, PositionSource.COARSE)
+    assert "the reads disagree" in result.position.detail
+    assert result.box is None
+
+
+def test_the_bots_fusion_takes_the_finder_it_is_given() -> None:
+    """`for_map` with a finder reads with it; without one, with a
+    `NameTagFinder`."""
+    world_map = WorldMap(1, None, None, Bounds(0, 0, 10, 10), TRANSFORM, (), (), (), ())
+    finder = Finder(Reading.read([], AT))
+    assert PositionFusion.for_map(world_map, finder=finder)._finder is finder  # pyright: ignore[reportPrivateUsage]
+    default = PositionFusion.for_map(world_map)._finder  # pyright: ignore[reportPrivateUsage]
+    assert isinstance(default, NameTagFinder)
+
+
 # --- the camera of the last read (#398) ----------------------------------------
 
 

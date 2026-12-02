@@ -30,6 +30,7 @@ from maple.screen.position import (
     PositionFusion,
     PositionSource,
 )
+from maple.screen.position.characters import TAG_TO_FEET
 from maple.screen.sprites import FRAME_CHECK, Profile, load_reader_sprites
 from tests.frame_set import FrameEntry, FrameSet
 
@@ -155,6 +156,36 @@ def test_our_feet_are_fused_within_2_px_wherever_they_can_be(
                 wrong.append(f"{name}: off by ({off[0]:.1f}, {off[1]:.1f})")
     assert not wrong, "\n".join(wrong)
     assert fused_count >= 230
+
+
+def test_a_fused_read_keeps_our_tags_box_just_under_the_labelled_feet(
+    fused: list[Fused],
+) -> None:
+    """#680: the box `ON_SCREEN_POSITION` serves on a fused read is our name
+    tag's text: its columns span our labelled feet, and its top is
+    `TAG_TO_FEET` under them, to `WITHIN` and a pixel. A read not fused keeps
+    no box."""
+    wrong: list[str] = []
+    boxed = 0
+    for f in fused:
+        box = f.fusion.box
+        if _source(f) is not PositionSource.FUSED:
+            if box is not None:
+                wrong.append(f"{f.entry.file}: a box, not fused")
+            continue
+        feet, cam = _labelled(f), f.fusion.camera
+        assert feet is not None
+        assert cam is not None
+        assert box is not None
+        width, height = f.entry.client_size
+        sx, sy = width / cam.play_area[0], height / cam.play_area[1]
+        x, y = (feet[0] - cam.x) * sx, (feet[1] - cam.y) * sy
+        below = box[1] - y - TAG_TO_FEET * sy
+        if not box[0] <= x <= box[2] or abs(below) > (WITHIN + 1) * sy:
+            wrong.append(f"{f.entry.file}: {box} for feet ({x:.1f}, {y:.1f})")
+        boxed += 1
+    assert not wrong, "\n".join(wrong)
+    assert boxed >= 230
 
 
 def test_nothing_is_fused_where_our_tag_cant_be_read(fused: list[Fused]) -> None:
