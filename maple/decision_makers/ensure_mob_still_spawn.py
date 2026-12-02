@@ -93,7 +93,11 @@ class CheckMobsStillSpawn(DecisionMaker):
 
         # Not enough mobs and timer expired
         elif time.perf_counter() - self._last_valid_detection >= self._alert_timer:
-            logger.warning("No mobs detected in %s seconds.", self._alert_timer)
+            logger.warning(
+                "Fewer than %s mob(s) seen for %s seconds.",
+                self._alert_threshold,
+                self._alert_timer,
+            )
             await self._failsafe()
 
     async def _failsafe(self) -> None:
@@ -105,7 +109,7 @@ class CheckMobsStillSpawn(DecisionMaker):
         """
         async with self.pause(
             MobsHitting,
-            reason=f"no mobs for {self._alert_timer} s",
+            reason=f"fewer than {self._alert_threshold} mob(s) for {self._alert_timer} s",
         ):
             try:
                 await self._validate_request_async(
@@ -175,7 +179,9 @@ class CheckMobsStillSpawn(DecisionMaker):
             # Still no mobs.
             self._reactions.react("light")
             logger.warning(
-                "No mobs detected after %s seconds", self.FAILSAFE_TIMER // 2
+                "Still fewer than %s mob(s) after %s seconds",
+                self._alert_threshold,
+                self.FAILSAFE_TIMER // 2,
             )
 
             # Keep trying until this is cancelled by the failsafe procedure

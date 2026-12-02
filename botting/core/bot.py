@@ -1,9 +1,11 @@
 import asyncio
+import inspect
 import logging
 import multiprocessing.connection
 import multiprocessing.managers
 import threading
 from abc import ABC, abstractmethod
+from collections.abc import Collection, Iterable
 from functools import cached_property
 
 from botting.controller import release_keys
@@ -12,6 +14,7 @@ from .action_data import ActionRequest
 from .bot_data import BotData
 from .data_keys import Provider, Providers, resolve_providers
 from .decision_maker import DecisionMaker
+from .errors import StartupRefused
 from .proxy_factory import ProxyFactory
 from .replies import RepliesProvider
 from .signals import SignalBoard, check_signals
@@ -21,6 +24,42 @@ from .window import WindowProvider
 logger = logging.getLogger(__name__)
 
 USER_REQUESTS_PRIORITY = 98  # Matches a user-issued request: pause comes from Discord.
+
+_PASSED = 3
+"""`metadata`, `data` and `pipe`: what `Bot.decision_makers` passes every
+DecisionMaker before its settings."""
+
+
+def check_settings(classes: Iterable[type], settings: Collection[str]) -> None:
+    """
+    Refuse a start whose settings lack what a DecisionMaker requires: each
+    parameter of its `__init__` after the three a Bot passes, with no default.
+    `Bot.decision_makers` passes the settings as keywords, so a missing one
+    would otherwise fail as a `TypeError` once the Bot runs.
+
+    :raises StartupRefused: A required setting is missing; the message names
+        each, by the DecisionMaker that needs it.
+    """
+    missing: list[str] = []
+    for class_ in classes:
+        parameters = list(inspect.signature(class_.__init__).parameters.values())
+        needed = [
+            parameter.name
+            for parameter in parameters[1 + _PASSED :]
+            if parameter.default is inspect.Parameter.empty
+            and parameter.kind
+            in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+            and parameter.name not in settings
+        ]
+        if needed:
+            names = ", ".join(f"`{name}`" for name in needed)
+            missing.append(f"{class_.__name__} needs {names}")
+    if missing:
+        raise StartupRefused(
+            "the settings lack what a decision maker requires: "
+            + "; ".join(missing)
+            + ". Add each to the settings."
+        )
 
 
 class Bot(ABC):

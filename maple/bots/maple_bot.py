@@ -8,6 +8,7 @@ from typing import Any
 
 from botting import PARENT_LOG, emit_event
 from botting.core import Bot, ProxyFactory
+from botting.core.bot import check_settings
 from botting.screen import Frame, frame_source
 from botting.visuals import InGameDetectionVisuals
 from maple.actions import ensure_minimap_displayed, startup_chat_keys
@@ -155,6 +156,9 @@ class MapleBot(Bot, ABC):
         self.calibration = Calibration.from_mapping(calibration)
         self.kwargs = kwargs
         self.kwargs.update(ign=ign)
+        # A required setting left out refuses here, in Main Process, rather
+        # than as a TypeError once the Engine builds the DecisionMakers.
+        check_settings(self._decision_makers(), self.kwargs)
 
     def find_handle(self) -> int:
         return find_client()

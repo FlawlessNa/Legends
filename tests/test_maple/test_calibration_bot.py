@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from botting.core.errors import StartupRefused
 from maple.bots import CalibrationBot, TrainingBot
 from maple.calibration import TrialSpecError
 from maple.decision_makers import TrialRunner, trial_runner
@@ -23,6 +24,8 @@ from maple.decision_makers.providers import (
 from maple.model.characters import MAPPING, Swordsman
 from maple.screen import client
 from tests.test_maple import test_screen_minimap as minimap
+
+FAILSAFE = {"mob_spawn_alert_timer": 30, "mob_spawn_alert_threshold": 1}
 
 
 def _settings(**more: Any) -> dict[str, Any]:  # noqa: ANN401 - profile settings
@@ -51,10 +54,20 @@ def test_a_bot_that_hits_mobs_still_needs_a_models_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(client, "find_window", lambda *_: 4242)
-    bot = TrainingBot("Someone", {}, **_settings())  # pyright: ignore[reportArgumentType] - metadata is never read here
+    bot = TrainingBot("Someone", {}, **_settings(**FAILSAFE))  # pyright: ignore[reportArgumentType] - metadata is never read here
 
     with pytest.raises(ValueError, match="models_path"):
         bot.child_init(None, None)  # pyright: ignore[reportArgumentType] - nothing else is read before the refusal
+
+
+def test_a_training_bot_without_the_failsafes_settings_refuses_at_once() -> None:
+    """`CheckMobsStillSpawn` requires both; left out, the profile is refused when
+    the bot is built, in Main Process, not when the Engine builds it."""
+    with pytest.raises(StartupRefused) as refused:
+        TrainingBot("Someone", {}, **_settings())  # pyright: ignore[reportArgumentType] - metadata is never read here
+
+    assert "`mob_spawn_alert_timer`, `mob_spawn_alert_threshold`" in str(refused.value)
+    assert "CheckMobsStillSpawn" in str(refused.value)
 
 
 def test_its_trial_runner_assembles_with_the_destination_and_no_chat(
