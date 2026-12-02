@@ -10,7 +10,7 @@ whose images are blocks of plain colours:
   50x50 white one fixed to the map at (300, 150). Two footholds: `1`, flat at y 250 from x 0 to 300, then `2`, up to y 150 at x
   600. A Block spawns on `1` with `[rx0, rx1] = [20, 500]`, so it walks onto
   `2`; a Bat, which flies, on `1` in `[100, 200]`; a Crab in `[400, 500]`;
-  and a Ghost, which has no sprite.
+  and a Ghost, which has no sprite. A rope hangs at x 100 from y 150 to 250.
 - `201`, "Scene Road: Small", VR `(0, 0)` to `(100, 50)`, all white.
 - `202`, "Scene Road: Twins": a Mr. Snail and a Mr Snail.
 
@@ -123,6 +123,7 @@ def field_map() -> list[w.Property]:
             _mob(CRAB, 450, 400, 500, fh=2),
             _mob(GHOST, 60, 20, 100),
         ),
+        _numbered("ladderRope", _ints(l=0, uf=1, x=100, y1=150, y2=250, page=0)),
         _numbered(
             "back",
             _back(0, type=3),
@@ -351,7 +352,7 @@ RED_ONLY = ("NoRed0",)
 
 
 class Drawn:
-    """Records what `compose_scene` hands `draw_mobs`, and the camera."""
+    """Records the mobs `compose_scene` places, the overlays it draws, and the camera."""
 
     def __init__(self) -> None:
         self.placements: list[Placement] = []
@@ -362,34 +363,46 @@ class Drawn:
 @pytest.fixture
 def drawn(monkeypatch: pytest.MonkeyPatch) -> Drawn:
     record = Drawn()
-    draw, camera = compose.draw_mobs, compose.scene_camera
+    place, draw, camera = compose._placements, compose._draw, compose._scene_camera
+
+    def recording_place(
+        data: MapData,
+        state: compose._State,
+        camera: Camera,
+        fill: tuple[float, float],
+        wander: int,
+        generator: np.random.Generator,
+    ) -> list[Placement]:
+        placed = place(data, state, camera, fill, wander, generator)
+        record.placements.extend(placed)
+        return placed
 
     def recording_draw(
         view: np.ndarray,
-        placements: Sequence[Placement],
-        images: Images,
-        overlays: Sequence[Overlay] = (),
+        sprites: Sequence[compose._Sprite],
+        overlays: Sequence[Overlay],
     ) -> tuple[Label | None, ...]:
-        record.placements.extend(placements)
         record.overlays.extend(overlays)
-        return draw(view, placements, images, overlays)
+        return draw(view, sprites, overlays)
 
     def recording_camera(
         data: MapData,
         found: Sequence[Spot],
         client: tuple[int, int],
         generator: np.random.Generator,
-    ) -> Camera:
-        record.cameras.append(camera(data, found, client, generator))
-        return record.cameras[-1]
+    ) -> tuple[Camera, tuple[int, int] | None]:
+        chosen = camera(data, found, client, generator)
+        record.cameras.append(chosen[0])
+        return chosen
 
-    monkeypatch.setattr(compose, "draw_mobs", recording_draw)
-    monkeypatch.setattr(compose, "scene_camera", recording_camera)
+    monkeypatch.setattr(compose, "_placements", recording_place)
+    monkeypatch.setattr(compose, "_draw", recording_draw)
+    monkeypatch.setattr(compose, "_scene_camera", recording_camera)
     return record
 
 
 def fix_camera(monkeypatch: pytest.MonkeyPatch, camera: Camera) -> None:
-    monkeypatch.setattr(compose, "scene_camera", lambda *_: camera)
+    monkeypatch.setattr(compose, "_scene_camera", lambda *_: (camera, None))
 
 
 def rgb(colour: Rgba) -> tuple[int, int, int]:

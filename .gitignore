@@ -15,6 +15,8 @@ configs/discord.ini
 configs/game_data.ini
 configs/keybindings.ini
 configs/recordings.ini
+# Our character for synthetic scenes: its name is the maintainer's IGN.
+configs/synthetic/my_character.json
 
 # Trial records: per-machine movement-calibration experiment artifacts. Measured
 # on one machine, by one character, against one client -- they mean nothing
@@ -204,3 +206,6 @@ scratch/
 # Per-character chat reply instructions (maple/chat_replies/instructions.py).
 configs/chat_replies/*.extend.md
 configs/chat_replies/*.replace.md
+
+# Ultralytics downloads its check model here when training.
+/weights/
