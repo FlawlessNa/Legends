@@ -19,6 +19,7 @@ the proof-of-concept trackers.
 - `toolkit/movement_lab_sweep.py`: Run the movement lab's Invariants over the whole Corpus, and regenerate its goldens.
 - `toolkit/movement_playground.py`: Movement playground (#524): send the character to picked targets; it sends input.
 - `toolkit/movement_timeline.py`: Visualize a KeyboardInputWrapper as a Gantt-style key-hold timeline.
+- `toolkit/my_character.py`: Set up our character for synthetic scenes: find items, pick a look, check it.
 - `toolkit/poc_tracking/hybrid_tracker.py`: Proof of concept: read the character's position from the minimap and the play area at once.
 - `toolkit/poc_tracking/label_frames.py`: Label a folder of frames with the POC trackers' readings, offline.
 - `toolkit/poc_tracking/minimap_tracker.py`: Proof of concept: track the character on the map's full minimap canvas, on any map.

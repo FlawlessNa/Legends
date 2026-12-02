@@ -36,6 +36,7 @@ on another machine, reaching this one through an SSH tunnel
 | Checking work against the game client     | `docs/agents/game-client.md`                           |
 | Tracing how a decision becomes a keypress | `docs/agents/engine-architecture.md`                   |
 | Extracting or reading the client's data   | `docs/agents/game-data.md`                             |
+| Training a map's detection model          | `docs/agents/map-models.md` (`/map-model`)             |
 
 ## The repo
 

@@ -1,6 +1,6 @@
 """Compose one synthetic client screen of a map and save it with its labels.
 
-    python toolkit/synthetic_scene.py "Damp Forest" --seed 42 --out scene.png
+    python -m toolkit.synthetic_scene "Damp Forest" --seed 42 --out scene.png
 
 Run it to look at what the scene generator draws for a map, with the map's
 `configs/synthetic/<map id>.json`, as `synth` draws it. Needs an extraction

@@ -284,7 +284,7 @@ with Catalogue.latest() as cat:
         rng,
         drops=Drops({"meso:9000000": 0.6, "item:4000014": 0.4}),
         damage=Damage(values=(50, 350)),
-        players=Players(count=(0, 3)),
+        players=Players(count=(4, 12)),
         own=Own(Outfit(skin=2, face=21001, weapon=1402002), "OurName"),
     )
     scene.image              # (768, 1366, 3) RGB
@@ -307,10 +307,11 @@ as below, and records them in the model's `recipe.json`. A map with no file is
 drawn with neither drops, damage, players nor UI, with a warning naming the
 file. `configs/synthetic/10003061.json` is one judged by eye. Our character
 comes from `configs/synthetic/my_character.json`, gitignored because its name
-is the maintainer's: `name`, `outfit` (`Outfit`'s fields, item IDs), and
+is the player's: `name`, `outfit` (`Outfit`'s fields, item IDs), and
 optionally `tag` and `share`. The model's recipe records the outfit and only
 that a name was set, a rerun reads the name from the file again, and the
-samples black out our tag.
+samples black out our tag. `docs/agents/map-models.md` walks a player through
+writing it, and through training a map's model.
 
 - **Spots.** Each of the map's `mob` spawns has a spot (`spots`): the extent
   of its foothold chain (`prev`/`next`, walls skipped) inside its
@@ -366,9 +367,10 @@ samples black out our tag.
   naming it. The layout constants (the slot, the rise, the overlap, the
   jitter) are first guesses, in `game_data/scenes/occluders.py`, to be judged
   by eye.
-- **Players** (`Players(count=(0, 3), styled=0.2, climbing=0.15)`). A count
-  drawn in `count`, each from `Wardrobe.draw` ("Composing a player"). A
-  `climbing` share hang on a rope or ladder in view, when there is one, in
+- **Players** (`Players(count=(4, 12), styled=0.2, climbing=0.15)`). A count
+  drawn in `count`, more than a map usually holds on purpose (players vary far
+  more than mobs, so a model needs to see many), each from `Wardrobe.draw`
+  ("Composing a player"). A `climbing` share hang on a rope or ladder in view, when there is one, in
   its `ladder` or `rope` pose, their feet between its ends. The others stand
   on one of the map's footholds in view (walls aside), drawn by its columns in
   view, at its height, in any pose but climbing. Each has a made-up name (4 to

@@ -3,7 +3,8 @@ The frame set: real MSCW frames kept in a private repository, and the expected
 readings committed beside the tests as `tests/frames/<tag>.json`.
 
 No pixels are committed. The frames themselves are fetched into
-`<frames root>/<tag>/` by `scripts/fetch_frames.py`. The frames root is
+`<frames root>/<tag>/` by `scripts/fetch_frames.py`, with `ours.txt`: the name
+of the character the frames were captured on, private like them. The frames root is
 `[Frames] Root` in `configs/game_data.ini`, else `data/frames`
 (`game_data.config.frames_root`), so a worktree can read the main checkout's.
 """
@@ -23,6 +24,7 @@ from game_data.config import FRAMES
 TESTS_FRAMES = Path(__file__).resolve().parent / "frames"
 FRAMES_ROOT = FRAMES
 CURRENT = TESTS_FRAMES / "CURRENT"
+OURS = "ours.txt"
 
 
 class FrameSetError(ValueError):
@@ -61,6 +63,21 @@ class FrameSet:
         if image is None:
             raise FrameSetMissing(f"{entry.file} can't be read from {self.directory}")
         return image.astype(np.uint8, copy=False)
+
+    def ours(self) -> str:
+        """
+        The name of the character the frames were captured on (`OURS`).
+
+        :raises FrameSetMissing: The tag has no `OURS` file, or it's empty.
+        """
+        path = self.directory / OURS
+        name = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+        if not name:
+            raise FrameSetMissing(
+                f"{path} is missing or empty: run `python scripts/fetch_frames.py "
+                f"{self.tag}`"
+            )
+        return name
 
 
 def current_tag() -> str:

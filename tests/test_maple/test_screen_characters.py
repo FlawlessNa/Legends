@@ -32,7 +32,7 @@ from maple.screen.position.characters import (
     _lightest,
 )
 
-OURS = "Mangoose"
+OURS = "Moonglow"
 THEIRS = "Rower"
 BACKGROUND = (150, 170, 130)
 
