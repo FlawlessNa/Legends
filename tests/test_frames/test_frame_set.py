@@ -101,6 +101,24 @@ def test_a_frame_set_on_disk_opens(
     assert opened.pixels(opened.entries[0]).shape == (4, 6, 3)
 
 
+@pytest.mark.parametrize("written", [None, "", "  \n"])
+def test_a_frame_set_without_our_name_says_how_to_fetch_it(
+    tmp_path: Path, written: str | None
+) -> None:
+    if written is not None:
+        (tmp_path / frame_set.OURS).write_text(written, encoding="utf-8")
+    opened = frame_set.FrameSet("t", tmp_path, ())
+
+    with pytest.raises(FrameSetMissing, match="scripts/fetch_frames.py t"):
+        opened.ours()
+
+
+def test_our_name_is_read_from_the_frame_set_trimmed(tmp_path: Path) -> None:
+    (tmp_path / frame_set.OURS).write_text("Somebody\n", encoding="utf-8")
+
+    assert frame_set.FrameSet("t", tmp_path, ()).ours() == "Somebody"
+
+
 POSITION_READINGS = ("camera", "feet", "map_id")
 
 

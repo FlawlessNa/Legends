@@ -18,8 +18,9 @@ cuts under it (`tag_strip`).
   something drawn over them, or a letter beside theirs, adds ink no letter
   explains.
 
-No other player's name is committed or printed: their tags are compared with
-the render's label, as the chat's lines are (`test_screen_chat_frames.py`).
+No player's name is committed or printed. Ours comes with the frames
+(`FrameSet.ours`); the others' tags are compared with the render's label, as
+the chat's lines are (`test_screen_chat_frames.py`).
 The upscaled tags at 1920x1080 have no such label: the render labels the
 client's pixels, and there they are blended. Run with `pytest -m frames`, after
 `python -m toolkit.harvest_glyphs`.
@@ -45,14 +46,11 @@ from maple.screen.position.characters import (
     Box,
     find_name_tags,
 )
-from tests.frame_set import FrameSet
+from tests.frame_set import FrameSet, FrameSetMissing
 from tests.test_maple.test_screen_characters_frames import minimap_feet
 from toolkit import harvest_glyphs
 
 pytestmark = [pytest.mark.frames]
-
-OURS = "Mangoose"
-"""Our character's name on the frame set (`test_screen_characters.py`)."""
 
 NAME_TAG_FRAMES = "nametags_"
 CHARACTER_WIDTH = 40
@@ -65,6 +63,15 @@ DARK = 90
 @pytest.fixture(scope="module")
 def reader() -> NameTagReader:
     return NameTagReader(load_glyph_set(NAME_TAG.name))
+
+
+@pytest.fixture(scope="module")
+def our_name(frames: FrameSet) -> str:
+    """Our character's name on the frame set."""
+    try:
+        return frames.ours()
+    except FrameSetMissing as exc:
+        pytest.skip(str(exc))
 
 
 def _tags(
@@ -108,13 +115,13 @@ def _label(
 
 
 def test_our_tag_reads_as_our_name_on_every_name_tag_frame(
-    frames: FrameSet, reader: NameTagReader
+    frames: FrameSet, reader: NameTagReader, our_name: str
 ) -> None:
     ours: collections.Counter[str] = collections.Counter()
     sizes: set[tuple[int, int]] = set()
     for file, size, _, _, strip in _tags(frames):
         sizes.add(size)
-        ours[file] += reader.read_tag(strip, size) == OURS
+        ours[file] += reader.read_tag(strip, size) == our_name
     files = {e.file for e in frames.entries if e.file.startswith(NAME_TAG_FRAMES)}
     assert len(files) == 20
     assert sizes == {(1366, 768), (1920, 1080)}
@@ -140,7 +147,7 @@ client's edge on all its frames."""
 
 @pytest.mark.client_files
 def test_our_tag_reads_as_our_name_no_less_often_where_it_is_seen_whole(
-    frames: FrameSet, reader: NameTagReader
+    frames: FrameSet, reader: NameTagReader, our_name: str
 ) -> None:
     """One finder reads every frame in order, learning our tag where the
     minimap puts our character (`test_screen_characters_frames.py`)."""
@@ -177,7 +184,7 @@ def test_our_tag_reads_as_our_name_no_less_often_where_it_is_seen_whole(
         )
         assert strip is not None, entry.file
         seen[entry.client_size] += 1
-        read[entry.client_size] += reader.read_tag(strip, entry.client_size) == OURS
+        read[entry.client_size] += reader.read_tag(strip, entry.client_size) == our_name
     measured = {size: (read[size], seen[size]) for size in seen}
     assert measured.keys() == OUR_TAG_FLOOR.keys()
     worse = [
