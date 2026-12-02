@@ -74,6 +74,7 @@ TOLERANCE: Final = 0.05
 #: A digit sprite is taken for a number when it has at least this many opaque
 #: pixels, so that a stray speck is not.
 MIN_OPAQUE: Final = 20
+DIGITS: Final = "0123456789"
 
 _ANCHOR: Final = tuple(FeetAnchor.__annotations__)
 
@@ -278,13 +279,14 @@ def catalogue_templates(scale: float, root: Path | None = None) -> list[Template
     from game_data.catalogue import Catalogue
     from game_data.render import Images
 
+    # A set and its partner (`NoRed0`, `NoRed1`) share a stem; both are drawn.
+    stems = {name.rstrip(DIGITS) for name in DAMAGE_SETS}
     with Catalogue.latest(*([] if root is None else [root])) as cat:
         images = Images(cat.store.images)
         found = [
             template(images.get(digit.image), scale)
             for digit in cat.damage_digits()
-            if digit.image is not None
-            and digit.digit_set.rstrip("0123456789") in DAMAGE_SETS
+            if digit.image is not None and digit.digit_set.rstrip(DIGITS) in stems
         ]
     found = [t for t in found if int(np.count_nonzero(t.mask)) >= MIN_OPAQUE]
     if not found:
