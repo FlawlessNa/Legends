@@ -18,7 +18,7 @@ from botting.session.reading import load_session
 from game_data.catalogue import Catalogue, build_catalogue
 from game_data.extraction import extract
 from game_data.render import Images
-from game_data.scenes.occluders import Sprites, damage
+from game_data.scenes.occluders import Damage, Sprites, damage
 from tests.test_game_data.test_scenes import write_scenes_client
 from toolkit import cast_outcomes as co
 
@@ -48,13 +48,15 @@ def number_over(store: Path, head: tuple[int, int], seed: int = 0) -> np.ndarray
     """
     A plain screen with a real damage number above screen pixel `head`, composed
     as the scenes do (`occluders.damage`: the digits overlap by `DIGIT_OVERLAP`).
+    The number has `seed % 6 + 1` digits, so seeds 0 to 5 give every length.
     """
     width, height = SCREEN
     frame = np.full((height, width, 3), BACKGROUND, np.uint8)
+    length = seed % 6 + 1
     with Catalogue.latest(store) as cat:
-        sprites = Sprites.read(cat)
         overlays = damage(
-            sprites,
+            Sprites.read(cat).pairs(Damage(sets=("NoRed0",))),
+            (10 ** (length - 1), 10**length - 1),
             Images(cat.store.images),
             head[0],
             head[1],
