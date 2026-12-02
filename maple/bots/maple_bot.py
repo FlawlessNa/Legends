@@ -13,7 +13,7 @@ from botting.screen import Frame, frame_source
 from botting.visuals import InGameDetectionVisuals
 from maple.actions import ensure_minimap_displayed, startup_chat_keys
 from maple.bots.map_check import check_named_map, identify_map
-from maple.bots.map_mobs import MapMob, check_detection, map_mobs
+from maple.bots.map_mobs import MapMob, check_detection, map_mobs, mob_bodies
 from maple.bots.map_setting import (
     is_auto,
     refuse_game_map,
@@ -269,6 +269,7 @@ class MapleBot(Bot, ABC):
                 for mob in self.mobs
                 if mob.detection_class is not None
             ],
+            bodies=mob_bodies(self.mobs),
         )
         # The bot's one capture: the readers take the `Frame`, mob and
         # character detection its pixels.

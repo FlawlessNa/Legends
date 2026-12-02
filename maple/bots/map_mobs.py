@@ -35,12 +35,13 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 
-from game_data.catalogue import Spawn
+from game_data.catalogue import Catalogue, Spawn
 from game_data.scenes import class_name
 from maple.launchers.profile import ProfileError
+from maple.model.mechanics.maple_mob import MobBody
 from paths import ROOT
 
 MANIFEST = os.path.join(ROOT, "models.manifest.json")
@@ -64,10 +65,13 @@ class MapMob:
         none.
     :ivar detection_class: The class a detection model names it by; `None`
         when the client names the mob nowhere.
+    :ivar id: The first of its spawns' mob ID, which `mob_bodies` looks it up
+        by; not compared.
     """
 
     name: str
     detection_class: str | None
+    id: int | None = field(default=None, compare=False)
 
 
 def map_mobs(spawns: Iterable[Spawn]) -> tuple[MapMob, ...]:
@@ -85,14 +89,38 @@ def map_mobs(spawns: Iterable[Spawn]) -> tuple[MapMob, ...]:
         if spawn.kind != "mob" or spawn.hidden:
             continue
         if spawn.name is None:
-            unnamed.setdefault(spawn.id, MapMob(f"mob {spawn.id}", None))
+            unnamed.setdefault(spawn.id, MapMob(f"mob {spawn.id}", None, spawn.id))
             continue
         kind = class_name(spawn.name)
-        named.setdefault(kind, MapMob(spawn.name, kind))
+        named.setdefault(kind, MapMob(spawn.name, kind, spawn.id))
     return (
         *(named[kind] for kind in sorted(named)),
         *(unnamed[id_] for id_ in sorted(unnamed)),
     )
+
+
+def mob_bodies(
+    mobs: Iterable[MapMob], open_catalogue: Callable[[], Catalogue] = Catalogue.latest
+) -> dict[str, MobBody]:
+    """
+    Each detected mob's body (`MobBody`), by detection class, from its frames
+    in the latest extraction. A mob with no ID, no class or no frame box is
+    left out: its detections keep their box.
+    """
+    found: dict[str, MobBody] = {}
+    wanted = [
+        (mob.detection_class, mob.id)
+        for mob in mobs
+        if mob.detection_class is not None and mob.id is not None
+    ]
+    if not wanted:
+        return found
+    with open_catalogue() as catalogue:
+        for detection_class, mob_id in wanted:
+            body = MobBody.of(catalogue.mob(mob_id).frames)
+            if body is not None:
+                found[detection_class] = body
+    return found
 
 
 def _folder(path: str) -> str:
