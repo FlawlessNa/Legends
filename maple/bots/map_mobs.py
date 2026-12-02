@@ -35,13 +35,13 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import cache
 
-from game_data.catalogue import Catalogue, Spawn
+from game_data.catalogue import Spawn
 from game_data.scenes import class_name
 from maple.launchers.profile import ProfileError
-from maple.model.mechanics.maple_mob import MobBody
+from maple.model.world import MobBody
 from paths import ROOT
 
 MANIFEST = os.path.join(ROOT, "models.manifest.json")
@@ -65,62 +65,42 @@ class MapMob:
         none.
     :ivar detection_class: The class a detection model names it by; `None`
         when the client names the mob nowhere.
-    :ivar id: The first of its spawns' mob ID, which `mob_bodies` looks it up
-        by; not compared.
+    :ivar body: Where it can be hit (`MobBody`), from the map's `mob_bodies`;
+        `None` when it isn't known.
     """
 
     name: str
     detection_class: str | None
-    id: int | None = field(default=None, compare=False)
+    body: MobBody | None = None
 
 
-def map_mobs(spawns: Iterable[Spawn]) -> tuple[MapMob, ...]:
+def map_mobs(
+    spawns: Iterable[Spawn], bodies: Mapping[int, MobBody] | None = None
+) -> tuple[MapMob, ...]:
     """
     The kinds of mob among `spawns`, one per detection class, in class order;
-    unnamed mobs last, by id.
+    unnamed mobs last, by id. Each named one carries its body from `bodies`
+    (by mob ID, `WorldMap.mob_bodies`), the first spawn's of its class.
 
     NPCs are left out, and so are hidden spawns (the map's `hide`), which the
     map doesn't place: a script or an event does. Boss spawns, with their
     long respawn times, count like any other: the map has them.
     """
+    bodies = bodies or {}
     named: dict[str, MapMob] = {}
     unnamed: dict[int, MapMob] = {}
     for spawn in spawns:
         if spawn.kind != "mob" or spawn.hidden:
             continue
         if spawn.name is None:
-            unnamed.setdefault(spawn.id, MapMob(f"mob {spawn.id}", None, spawn.id))
+            unnamed.setdefault(spawn.id, MapMob(f"mob {spawn.id}", None))
             continue
         kind = class_name(spawn.name)
-        named.setdefault(kind, MapMob(spawn.name, kind, spawn.id))
+        named.setdefault(kind, MapMob(spawn.name, kind, bodies.get(spawn.id)))
     return (
         *(named[kind] for kind in sorted(named)),
         *(unnamed[id_] for id_ in sorted(unnamed)),
     )
-
-
-def mob_bodies(
-    mobs: Iterable[MapMob], open_catalogue: Callable[[], Catalogue] = Catalogue.latest
-) -> dict[str, MobBody]:
-    """
-    Each detected mob's body (`MobBody`), by detection class, from its frames
-    in the latest extraction. A mob with no ID, no class or no frame box is
-    left out: its detections keep their box.
-    """
-    found: dict[str, MobBody] = {}
-    wanted = [
-        (mob.detection_class, mob.id)
-        for mob in mobs
-        if mob.detection_class is not None and mob.id is not None
-    ]
-    if not wanted:
-        return found
-    with open_catalogue() as catalogue:
-        for detection_class, mob_id in wanted:
-            body = MobBody.of(catalogue.mob(mob_id).frames)
-            if body is not None:
-                found[detection_class] = body
-    return found
 
 
 def _folder(path: str) -> str:

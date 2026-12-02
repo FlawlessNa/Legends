@@ -15,8 +15,8 @@ each lie on one of the map's own, within 5 px (all 92 in Ellinia).
 
 import math
 import random
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
 
@@ -31,6 +31,7 @@ from game_data.catalogue import (
 )
 from game_data.config import STORE
 
+from .mob_body import MobBody
 from .platforms import Platform, chain_platforms
 from .static_render import MAP_RENDERS, StaticRender
 
@@ -96,6 +97,8 @@ class WorldMap:
         the foothold each stands on).
     :ivar mobs: Its mob spawns, as the map places them, hidden ones included;
         `maple.bots.map_mobs` derives the mobs detection looks for from them.
+    :ivar mob_bodies: Its mobs' bodies (`MobBody`), by mob ID; a mob whose
+        frames have no box has none. Empty for a map not loaded from a store.
     """
 
     id: int
@@ -110,6 +113,7 @@ class WorldMap:
     static_render: StaticRender | None = None
     npcs: tuple[Spawn, ...] = ()
     mobs: tuple[Spawn, ...] = ()
+    mob_bodies: Mapping[int, MobBody] = field(default_factory=dict, hash=False)
 
     @classmethod
     def load(
@@ -128,7 +132,9 @@ class WorldMap:
         with Catalogue.latest(root) as cat:
             data = cat.map(name_or_id)
             build = cat.build
-        return cls.from_map_data(data, StaticRender(build, data.id, root, cache))
+            bodies = _mob_bodies(cat, data.spawns)
+        world_map = cls.from_map_data(data, StaticRender(build, data.id, root, cache))
+        return replace(world_map, mob_bodies=bodies)
 
     @classmethod
     def from_map_data(
@@ -251,3 +257,20 @@ class WorldMap:
             ):
                 layers.append(rope.page)
         return min(layers, default=None)
+
+
+def _mob_bodies(catalogue: Catalogue, spawns: Sequence[Spawn]) -> dict[int, MobBody]:
+    """
+    The bodies of the mobs `spawns` place, by mob ID: none for a mob the
+    catalogue doesn't have, or whose frames have no box.
+    """
+    bodies: dict[int, MobBody] = {}
+    for mob_id in sorted({s.id for s in spawns if s.kind == "mob"}):
+        try:
+            frames = catalogue.mob(mob_id).frames
+        except LookupError:
+            continue
+        body = MobBody.of(frames)
+        if body is not None:
+            bodies[mob_id] = body
+    return bodies

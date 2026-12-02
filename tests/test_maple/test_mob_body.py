@@ -5,18 +5,19 @@ because its detection box is tall.
 """
 
 from collections.abc import Sequence
-from contextlib import AbstractContextManager
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
+import pytest
 
+from game_data.catalogue import CatalogueError, Spawn
 from game_data.catalogue.model import MobFrame
-from maple.bots.map_mobs import MapMob, mob_bodies
+from maple.bots.map_mobs import map_mobs
 from maple.decision_makers.mob_detection import get_mobs_positions_in_img
 from maple.model.characters.placed_reach import Placement, in_reach
 from maple.model.characters.reach import Reach
-from maple.model.mechanics.maple_mob import MapleMob, MobBody
+from maple.model.mechanics.maple_mob import MapleMob
+from maple.model.world import MobBody, WorldMap
 
 #: Bubbling's, from the client: its `move` frames bounce up to 66 px.
 BUBBLING = MobBody(-31, -66, 26, 0)
@@ -29,6 +30,10 @@ SLASH_BLAST = Reach(-75, -30, -47, -16)
 def _frame(box: tuple[int, int, int, int] | None, action: str = "stand") -> MobFrame:
     lt_x, lt_y, rb_x, rb_y = box if box is not None else (None, None, None, None)
     return MobFrame(action, 0, None, 0, 0, lt_x, lt_y, rb_x, rb_y, None, None, None)
+
+
+def _spawn(name: str | None, mob_id: int) -> Spawn:
+    return Spawn("mob", mob_id, name, 0, 0, 1, -50, 50, None, False, False)
 
 
 def test_a_body_is_the_union_of_its_frames_boxes() -> None:
@@ -100,24 +105,26 @@ def test_a_mob_on_the_characters_platform_stays_in_reach() -> None:
     assert in_reach(SLASH_BLAST, "left", [beside], where)
 
 
-class _Catalogue(AbstractContextManager["_Catalogue"]):
-    def __exit__(self, *_: object) -> None:
-        return None
+def test_a_maps_mobs_carry_their_bodies_by_mob_id() -> None:
+    spawns = [_spawn("Bubbling", 14), _spawn("Boxless", 15), _spawn(None, 99)]
 
-    def mob(self, mob_id: int) -> SimpleNamespace:
-        frames = {14: [_frame((-31, -66, 26, 0))], 15: [_frame(None)]}[mob_id]
-        return SimpleNamespace(frames=frames)
+    mobs = map_mobs(spawns, {14: BUBBLING})
 
-
-def test_the_maps_mobs_bodies_come_by_detection_class() -> None:
-    mobs = [
-        MapMob("Bubbling", "Bubbling", 14),
-        MapMob("Boxless", "Boxless", 15),
-        MapMob("mob 99", None, 99),
-        MapMob("Unknown", "Unknown"),
+    assert [(m.detection_class, m.body) for m in mobs] == [
+        ("Boxless", None),
+        ("Bubbling", BUBBLING),
+        (None, None),
     ]
 
-    assert mob_bodies(mobs, _Catalogue) == {"Bubbling": BUBBLING}  # pyright: ignore[reportArgumentType] - a stand-in catalogue
+
+def test_a_loaded_map_has_its_mobs_bodies() -> None:
+    """Line 1's Bubbling, mob 14, as the client's files give it."""
+    try:
+        world_map = WorldMap.load(10003061)
+    except CatalogueError:
+        pytest.skip("no extraction in the game data store")
+
+    assert world_map.mob_bodies == {14: BUBBLING}
 
 
 def test_a_maple_mob_carries_its_body() -> None:

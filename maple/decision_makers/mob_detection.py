@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 
 from botting.models_abstractions import BaseMob
-from maple.model.mechanics.maple_mob import MobBody
+from maple.model.world import MobBody
 from maple.screen.position import Camera
 from maple.screen.position.camera import play_area_size
 

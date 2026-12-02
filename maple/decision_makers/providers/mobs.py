@@ -7,7 +7,8 @@ from typing import Any
 
 from botting.core import Key, Provider
 from botting.models_abstractions import BaseMob
-from maple.model.mechanics.maple_mob import MapleMob, MobBody
+from maple.model.mechanics.maple_mob import MapleMob
+from maple.model.world import MobBody
 
 
 class MobsProvider(Provider):
@@ -31,7 +32,7 @@ class MobsProvider(Provider):
         """
         :param detection_classes: The detection class names of the map's mobs,
             in the order the map lists them.
-        :param bodies: Each one's body, by class (`map_mobs.mob_bodies`); a
+        :param bodies: Each one's body, by class (`MapMob.body`); a
             class left out has none.
         """
         super().__init__(*args, **settings)
