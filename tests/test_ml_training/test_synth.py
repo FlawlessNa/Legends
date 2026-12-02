@@ -6,15 +6,23 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from pytest_mock import MockerFixture
 
 from game_data.catalogue import build_catalogue
 from game_data.extraction import extract
-from game_data.scenes import SCENES_VERSION, Damage, Drops, Interface
+from game_data.scenes import SCENES_VERSION, Damage, Drops, Interface, Scene
 from ml_training.__main__ import main
 from ml_training.synthetic import SynthError, synth
 from ml_training.synthetic import command as module
+from tests.test_game_data.test_players import (
+    COAT_ID,
+    FACE_ID,
+    HAIR_ID,
+    WEAPON_ID,
+    write_players_client,
+)
 from tests.test_game_data.test_scenes import FIELD, TWINS, write_scenes_client
 
 CLASSES = ["Bat", "Block", "Crab"]
@@ -186,6 +194,8 @@ def test_scenes_draw_the_maps_config_file(
         "cameras": None,
         "drops": Drops({"meso:9000000": 1.0}, (1, 1)),
         "damage": Damage((1, 2), (5, 50), ("NoRed0",)),
+        "players": None,
+        "own": None,
         "interface": None,
     }
     assert [call.kwargs for call in spy.call_args_list] == [expected] * 3
@@ -391,3 +401,143 @@ def test_one_epoch_of_real_training(store: Path, data: Path) -> None:
 
     assert (folder / "weights" / "best.pt").is_file()
     assert list((data / "datasets").iterdir()) == []
+
+
+# --- players and our character -------------------------------------------------
+
+NAME = "Secret Name"
+OURS = {
+    "name": NAME,
+    "outfit": {"face": FACE_ID, "hair": HAIR_ID, "coat": COAT_ID, "weapon": WEAPON_ID},
+    "share": 1.0,
+}
+WITH_PLAYERS = {"client": [200, 100], "players": {"count": [1, 2]}}
+
+
+@pytest.fixture(scope="module")
+def dressed_store(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """`store`'s client, with `test_players`' characters."""
+    base = tmp_path_factory.mktemp("synth_characters")
+    client = write_players_client(write_scenes_client(base / "Data"))
+    extract(client, base / "store", catalogue=build_catalogue)
+    return base / "store"
+
+
+def write_own(data: Path, given: Mapping[str, Any] = OURS) -> Path:
+    path = data / "configs" / "my_character.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(given), encoding="utf-8")
+    return path
+
+
+def test_players_and_our_character_add_their_classes_after_the_mobs(
+    dressed_store: Path, data: Path
+) -> None:
+    write_config(data, WITH_PLAYERS)
+    write_own(data)
+
+    folder = synth(FIELD, count=3, seed=1, root=dressed_store, trainer=Trainer())
+
+    recipe = json.loads((folder / "recipe.json").read_text(encoding="utf-8"))
+    assert recipe["classes"] == [*CLASSES, "Character", "MyCharacter"]
+    assert recipe["compose_scene"]["players"] == {
+        "count": [1, 2],
+        "styled": 0.2,
+        "climbing": 0.15,
+    }
+
+
+def test_the_recipe_keeps_our_outfit_but_not_our_name(
+    dressed_store: Path, data: Path
+) -> None:
+    write_config(data, WITH_PLAYERS)
+    write_own(data)
+
+    folder = synth(FIELD, count=2, seed=1, root=dressed_store, trainer=Trainer())
+
+    text = (folder / "recipe.json").read_text(encoding="utf-8")
+    assert NAME not in text
+    assert json.loads(text)["compose_scene"]["own"] == {
+        "outfit": {"skin": 0} | OURS["outfit"],
+        "tag": None,
+        "share": 1.0,
+        "name": "set",
+    }
+
+
+def test_without_our_file_no_scene_has_my_character(
+    dressed_store: Path, data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_config(data, WITH_PLAYERS)
+
+    folder = synth(FIELD, count=2, seed=1, root=dressed_store, trainer=Trainer())
+
+    recipe = json.loads((folder / "recipe.json").read_text(encoding="utf-8"))
+    assert recipe["classes"] == [*CLASSES, "Character"]
+    assert "my_character.json" in capsys.readouterr().err
+
+
+def test_rerunning_a_recipe_with_our_character_reads_its_name_again(
+    dressed_store: Path, data: Path
+) -> None:
+    write_config(data, WITH_PLAYERS)
+    write_own(data)
+    first = synth(
+        FIELD,
+        count=4,
+        seed=3,
+        name="a",
+        root=dressed_store,
+        trainer=Trainer(),
+        keep_dataset=True,
+    )
+    synth(
+        None,
+        recipe=first / "recipe.json",
+        name="b",
+        root=dressed_store,
+        trainer=Trainer(),
+        keep_dataset=True,
+    )
+    assert hashes(data / "datasets" / "synth_a") == hashes(
+        data / "datasets" / "synth_b"
+    )
+
+    (data / "configs" / "my_character.json").unlink()
+    with pytest.raises(SynthError, match="my_character.json"):
+        synth(
+            None,
+            recipe=first / "recipe.json",
+            name="c",
+            root=dressed_store,
+            trainer=Trainer(),
+        )
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        {"name": NAME},
+        {"name": NAME, "outfit": {"hat": 1}},
+        {"name": NAME, "outfit": {}, "colour": "red"},
+        {"name": "", "outfit": {}},
+    ],
+)
+def test_a_malformed_own_file_is_refused_naming_it(
+    store: Path, data: Path, given: dict[str, Any]
+) -> None:
+    path = write_own(data, given)
+
+    with pytest.raises(SynthError) as raised:
+        synth(FIELD, count=1, root=store, trainer=Trainer())
+    assert str(path) in str(raised.value)
+
+
+def test_a_sample_hides_our_name_tag() -> None:
+    image = np.full((10, 12, 3), 200, dtype=np.uint8)
+
+    sample = module._drawn(Scene(image, (), own_tag=(2, 3, 6, 8)))
+
+    assert (sample[3:8, 2:6] == 0).all()
+    assert (sample[0, 0] == 200).all()
+    assert (image == 200).all()

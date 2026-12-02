@@ -13,10 +13,16 @@ weights are not reproduced: training isn't deterministic.
 mobs drop and how much, and how hard players hit there. Its keys are
 `compose_scene`'s: `fill`, `wander`, `drops` (`Drops`: `pool`,
 `sites_per_mob`, `per_site`, `spread`), `damage` (`Damage`: `count`, `values`,
-`sets`), `interface` (`Interface`: `elements`, `client`, `chat_lines`: the
-client's UI, laid out for that client size), and optionally `visibility_floor`
-and `cameras`. A key left out takes `compose_scene`'s default, and `drops`,
-`damage` or `interface` left out draws none. A map
+`sets`), `players` (`Players`: `count`, `styled`, `climbing`), and optionally
+`visibility_floor` and `cameras`. A key left out takes `compose_scene`'s
+default, and `drops`, `damage` or `players` left out draws none.
+
+**Our character** comes from `configs/synthetic/my_character.json`
+(`OWN_FILE` in `CONFIGS`), gitignored: `name`, `outfit` (`Outfit`'s fields, item IDs),
+and optionally `tag` and `share`. Without it, no scene has `MyCharacter`.
+Its name is the maintainer's: the recipe records the outfit but only that a
+name was set, a rerun of the recipe reads the name from the file again, and
+the samples hide our tag. A map
 with no file is drawn with neither, with a warning naming the file to write. A `--recipe` brings its own settings and ignores
 the file.
 """
@@ -38,13 +44,18 @@ from game_data.catalogue import Catalogue
 from game_data.config import REPO, STORE
 from game_data.render import VIEWPORT
 from game_data.scenes import (
+    CHARACTER,
     FILL,
+    MY_CHARACTER,
     SCENES_VERSION,
     VISIBILITY_FLOOR,
     WANDER,
     Damage,
     Drops,
     Interface,
+    Outfit,
+    Own,
+    Players,
     Scene,
     compose_scene,
     map_classes,
@@ -59,6 +70,8 @@ DATASETS: Final = DATA / "datasets"
 PRODUCTION: Final = DATA / "models" / "production"
 RUNS: Final = DATA / "models" / "runs"
 CONFIGS: Final = REPO / "configs" / "synthetic"
+OWN_FILE: Final = "my_character.json"
+"""Our character's file in `CONFIGS`, gitignored: its name is the maintainer's."""
 
 COUNT: Final = 3000
 TRAIN_SPLIT: Final = 0.85
@@ -73,6 +86,7 @@ SETTINGS: Final = (
     "cameras",
     "drops",
     "damage",
+    "players",
     "interface",
 )
 """The keys of a map's `configs/synthetic` file and of a recipe's `compose_scene`."""
@@ -165,12 +179,17 @@ def synth(
     with Catalogue.open(build, root) if build else Catalogue.latest(root) as cat:
         found = cat.map(which)
         if "compose_scene" in read:
-            compose = compose_settings(read["compose_scene"], str(recipe))
+            given = dict(read["compose_scene"])
+            ours = given.pop("own", None)
+            compose = compose_settings(given, str(recipe))
+            compose["own"] = None if ours is None else _recipe_own(ours, str(recipe))
         else:
             compose = compose_settings(*map_config(found.id))
+            compose["own"] = my_character()
         classes = map_classes(cat, found.id)
         if not classes:
             raise SynthError(f"map {found.id} has no mob to detect")
+        classes += character_classes(compose)
         label = found.name or str(found.id)
         name = name or str(found.id)
         folder = PRODUCTION / name
@@ -248,6 +267,7 @@ def compose_settings(given: Mapping[str, Any], source: str) -> dict[str, Any]:
             f"{source}: no setting {unknown[0]!r}; they are {', '.join(SETTINGS)}"
         )
     drops, damage = given.get("drops"), given.get("damage")
+    players = given.get("players")
     interface = given.get("interface")
     try:
         fill = tuple(float(share) for share in given.get("fill", FILL))
@@ -266,10 +286,80 @@ def compose_settings(given: Mapping[str, Any], source: str) -> dict[str, Any]:
             "cameras": given.get("cameras"),
             "drops": None if drops is None else _drops(drops),
             "damage": None if damage is None else _damage(damage),
+            "players": None if players is None else _players(players),
             "interface": None if interface is None else _interface(interface),
         }
     except (TypeError, ValueError) as error:
         raise SynthError(f"{source}: {error}") from error
+
+
+def my_character() -> Own | None:
+    """
+    Our character from its file; `None`, with a line saying so, when there is
+    none.
+
+    :raises SynthError: The file is malformed, naming it.
+    """
+    path = CONFIGS / OWN_FILE
+    if not path.is_file():
+        print(f"no {path}: no scene has MyCharacter", file=sys.stderr)
+        return None
+    try:
+        given = json.loads(path.read_text(encoding="utf-8"))
+        unknown = sorted(set(given) - {"name", "outfit", "tag", "share"})
+        if unknown:
+            raise ValueError(
+                f"no key {unknown[0]!r}; they are name, outfit, tag, share"
+            )
+        return Own(
+            Outfit(**given["outfit"]),
+            str(given["name"]),
+            given.get("tag"),
+            float(given.get("share", Own.__dataclass_fields__["share"].default)),
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise SynthError(f"{path}: {error!r}") from error
+
+
+def _recipe_own(given: Mapping[str, Any], source: str) -> Own:
+    """
+    Our character as a recipe records it, its name read from its file.
+
+    :raises SynthError: There is no such file.
+    """
+    found = my_character()
+    if found is None:
+        raise SynthError(
+            f"{source} draws MyCharacter, whose name is in {CONFIGS / OWN_FILE}, which is missing"
+        )
+    try:
+        return Own(
+            Outfit(**given["outfit"]),
+            found.name,
+            given.get("tag"),
+            float(given["share"]),
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise SynthError(f"{source}: own: {error!r}") from error
+
+
+def character_classes(compose: Mapping[str, Any]) -> list[str]:
+    """The characters' classes the settings label, after the mobs'."""
+    players: Players | None = compose.get("players")
+    own: Own | None = compose.get("own")
+    found = []
+    if players is not None and players.count[1] > 0:
+        found.append(CHARACTER)
+    if own is not None and own.share > 0:
+        found.append(MY_CHARACTER)
+    return found
+
+
+def _players(given: Mapping[str, Any]) -> Players:
+    values = dict(given)
+    if "count" in values:
+        values["count"] = tuple(values["count"])
+    return Players(**values)
 
 
 def _drops(given: Mapping[str, Any]) -> Drops:
@@ -312,6 +402,25 @@ def settings_json(compose: Mapping[str, Any]) -> dict[str, Any]:
                 "count": list(value.count),
                 "values": list(value.values),
                 "sets": list(value.sets),
+            }
+        elif isinstance(value, Players):
+            found[key] = {
+                "count": list(value.count),
+                "styled": value.styled,
+                "climbing": value.climbing,
+            }
+        elif isinstance(value, Own):
+            outfit = {
+                slot: getattr(value.outfit, slot)
+                for slot in Outfit.__dataclass_fields__
+                if getattr(value.outfit, slot) is not None
+            }
+            # The name is the maintainer's: a rerun reads it from OWN_FILE.
+            found[key] = {
+                "outfit": outfit,
+                "tag": value.tag,
+                "share": value.share,
+                "name": "set",
             }
         elif isinstance(value, Interface):
             found[key] = {
@@ -394,7 +503,11 @@ def _yolo(scene: Scene, ids: Mapping[str, int]) -> str:
 
 
 def _drawn(scene: Scene) -> np.ndarray:
+    """A sample: the scene with its boxes, and our name tag blacked out."""
     image = scene.image.copy()
+    if scene.own_tag is not None:
+        x1, y1, x2, y2 = scene.own_tag
+        image[y1:y2, x1:x2] = 0
     for label in scene.labels:
         x1, y1, x2, y2 = label.box
         cv2.rectangle(image, (x1, y1), (x2 - 1, y2 - 1), (255, 0, 0), 2)

@@ -1,5 +1,5 @@
 from abc import ABC
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import cached_property
 from typing import Any
 
@@ -10,6 +10,16 @@ from ultralytics.engine.results import Results
 from botting.models_abstractions import BaseCharacter
 from botting.utilities import Box, config_reader
 from maple.screen.font import GlyphSet
+from maple.screen.position.characters import (
+    CHARACTER_CLASS,
+    OWN_CHARACTER_CLASS,
+    YOLO_IOU,
+    CharacterFinder,
+    DetectionResult,
+    NameTagFinder,
+    OwnFirstFinder,
+    YoloCharacterFinder,
+)
 
 from .maple_skills import MapleSkill
 from .own_character import Candidate, NameTagReader, OwnCharacterPicker
@@ -56,6 +66,24 @@ class Character(BaseCharacter, ABC):
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}({self.ign})"
 
+    @classmethod
+    def character_finder(cls, cache_id: int) -> CharacterFinder:
+        """
+        What finds the characters for the position fusion (`PositionFusion`),
+        ours among them: our name tag (`NameTagFinder`), behind this class's
+        detection model when the model has a `MyCharacter` class
+        (`OwnFirstFinder`, #680). The model runs through the prediction cache
+        `cache_id`, so a frame already detected on, at the same threshold,
+        isn't detected again. Call it once `register_models` has run.
+        """
+        tags = NameTagFinder()
+        cls._set_model_for_cls()
+        model = cls.detection_model
+        if model is None or OWN_CHARACTER_CLASS not in model.names.values():
+            return tags
+        detections = _CachedDetections(cls, cache_id, model.names)
+        return OwnFirstFinder(YoloCharacterFinder(detections), tags)
+
     def read_name_tags_with(self, glyphs: GlyphSet) -> None:
         """
         Tell our character from other players' by the name tag under each,
@@ -68,15 +96,24 @@ class Character(BaseCharacter, ABC):
     def _character_candidates(
         self, detections: Results, mask: np.ndarray | None
     ) -> list[Candidate]:
-        """The `Character` boxes `extract_results` keeps, with their confidences."""
-        kept = set(self.extract_results(detections, mask=mask))
+        """
+        The `Character` and `MyCharacter` boxes `extract_results` keeps, with
+        their confidences; a `MyCharacter` one is ours (`Candidate.own`).
+        """
+        kept = {
+            name: set(self.extract_results(detections, mask=mask, name=name))
+            for name in (CHARACTER_CLASS, OWN_CHARACTER_CLASS)
+        }
         candidates = []
         for dct in detections.summary():
-            if dct["name"] != "Character":
+            name = dct["name"]
+            if name not in kept:
                 continue
             box = tuple(round(v) for v in dct["box"].values())
-            if box in kept:
-                candidates.append(Candidate(box, dct["confidence"]))  # type: ignore[arg-type]
+            if box in kept[name]:
+                candidates.append(
+                    Candidate(box, dct["confidence"], own=name == OWN_CHARACTER_CLASS)  # type: ignore[arg-type]
+                )
         return candidates
 
     def _set_detection_configs(self, section: str) -> None:
@@ -306,3 +343,28 @@ class Character(BaseCharacter, ABC):
             "Rectangle Grouping": self._apply_rectangle_grouping,
             "Convex Hull": self._apply_convex_hull,
         }
+
+
+class _CachedDetections:
+    """
+    A `YoloCharacterFinder`'s model: `visuals`' detection model, run through
+    its prediction cache (`InGameDetectionVisuals.run_detection_model`), which
+    merges boxes above the finder's `YOLO_IOU` as the finder asks.
+    """
+
+    def __init__(
+        self, visuals: type[Character], cache_id: int, names: Mapping[int, str]
+    ) -> None:
+        self._visuals = visuals
+        self._cache_id = cache_id
+        self._names = dict(names)
+
+    @property
+    def names(self) -> Mapping[int, str]:
+        return self._names
+
+    def __call__(
+        self, source: np.ndarray, *, conf: float, verbose: bool, iou: float
+    ) -> list[DetectionResult]:
+        assert iou == YOLO_IOU, "the prediction cache merges boxes at YOLO_IOU"
+        return [self._visuals.run_detection_model(self._cache_id, source, conf)]

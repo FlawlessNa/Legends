@@ -32,12 +32,18 @@ front. Over everything, last, `interface` (`interface.Interface`) draws the
 client's UI in screen space, laid out for its client size and scaled to the
 scene's.
 
+**Characters** (`characters`), each on when given: `players`, labelled
+`Character`, and ours (`own`), labelled `MyCharacter`, which stands where the
+camera's character is. They are drawn among the mobs, a player at a random
+place in their order and ours in front of them all.
+
 **Labels** (`draw_mobs`). A mob's box is the bounds of its drawn sprite's
 opaque pixels (alpha > 0) inside the view, not its `lt`/`rb` hitbox.
 `visible` is the share of those pixels that nothing drawn after it covers,
-mobs and occluders alike, the UI included (but for the chat log's
-see-through backdrop, `interface.COVER_ALPHA`). A label under `visibility_floor` is dropped; the
-mob stays in the image.
+mobs, characters and occluders alike, the UI included (but for the chat
+log's see-through backdrop, `interface.COVER_ALPHA`). A character's is its box
+without its name tag (`characters`). A label under `visibility_floor` is
+dropped; the mob stays in the image.
 
 **Determinism.** Every draw comes from the `rng`, in a fixed order, so the
 same catalogue, map, arguments and seed give the same scene.
@@ -64,11 +70,16 @@ from game_data.catalogue import (
 from game_data.render import VIEWPORT, Camera, Images, render_map
 from game_data.render.placement import top_left
 
+from . import characters as chars
 from . import occluders as occ
+from .characters import Character, Own, Players
+from .ground import height as _height
+from .ground import spans as _spans
 from .interface import Interface, InterfaceSprites, interface_overlays
 from .occluders import Damage, Drops, Overlay, Sprites, check_range
+from .players import Wardrobe
 
-SCENES_VERSION: Final = 4
+SCENES_VERSION: Final = 5
 """Bumped whenever the same arguments and seed would give another scene."""
 
 ACTIONS: Final = ("stand", "move", "hit1", "die1")
@@ -126,12 +137,16 @@ class Label:
 class Scene:
     """
     :ivar image: `(height, width, 3)` RGB pixels, the client's size.
-    :ivar labels: A label per mob drawn above the visibility floor, in the
-        order the mobs were drawn.
+    :ivar labels: A label per mob and character drawn above the visibility
+        floor, in the order they were drawn.
+    :ivar own_tag: Where our character's name tag is, `(x1, y1, x2, y2)` in
+        the image clipped to it, for what shows a scene outside training to
+        hide; `None` when it isn't drawn.
     """
 
     image: np.ndarray
     labels: tuple[Label, ...]
+    own_tag: tuple[int, int, int, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,6 +209,8 @@ def compose_scene(
     cameras: int | None = None,
     drops: Drops | None = None,
     damage: Damage | None = None,
+    players: Players | None = None,
+    own: Own | None = None,
     interface: Interface | None = None,
 ) -> Scene:
     """
@@ -210,9 +227,12 @@ def compose_scene(
         time this `rng` composes the map, and each scene picks one of them.
     :param drops: The map's drops; `None` draws none.
     :param damage: The map's damage numbers; `None` draws none.
+    :param players: The players drawn, ours aside; `None` draws none.
+    :param own: Our character; `None` draws it in no scene.
     :param interface: The client's UI, drawn over everything; `None` draws
         none.
-    :raises LookupError: As `Catalogue.map` does.
+    :raises LookupError: As `Catalogue.map` does, or our character's outfit
+        composes in none of its poses.
     :raises SceneError: Two species of the map share a class name.
     :raises RenderError: As `render_map` does.
     :raises ValueError: `fill` isn't `0 <= min <= max <= 1`, `wander` is
@@ -232,10 +252,10 @@ def compose_scene(
     pool = None if drops is None else state.sprites(cat).pool(drops)
     pairs = None if damage is None else state.sprites(cat).pairs(damage)
     if state.views:
-        camera, view = state.views[int(rng.integers(len(state.views)))]
+        camera, view, feet = state.views[int(rng.integers(len(state.views)))]
         view = view.copy()
     else:
-        camera = scene_camera(data, state.spots, client, rng)
+        camera, feet = _scene_camera(data, state.spots, client, rng)
         view = _view(cat, data, camera, int(rng.integers(FRAMES)), state.images)
     placements = _placements(data, state, camera, fill, wander, rng)
     shown = [p for p in placements if _in_view(p, state.images, camera)]
@@ -250,17 +270,27 @@ def compose_scene(
             placement = shown[int(rng.integers(len(shown)))]
             x, y = _head(placement, state.images)
             front += occ.damage(pairs, damage.values, state.images, x, y, rng)
+    sprites = [_mob_sprite(p, state.images) for p in placements]
+    ours = None
+    if players is not None:
+        for character in chars.players(state.wardrobe(cat), data, camera, players, rng):
+            index = int(rng.integers(len(sprites) + 1))
+            sprites.insert(index, _character_sprite(character))
+    if own is not None:
+        ours = chars.own(state.wardrobe(cat), data, camera, own, feet, rng)
+        if ours is not None:
+            sprites.append(_character_sprite(ours))
     if interface is not None:
-        front += _interface(cat, data, state, camera, client, interface, rng)
+        front += _interface(cat, data, state, camera, feet, client, interface, rng)
     for overlay in behind:
         _paste(view, overlay.pixels, overlay.left, overlay.top)
-    drawn = draw_mobs(view, placements, state.images, front)
+    drawn = _draw(view, sprites, front)
     labels = tuple(
         label
         for label in drawn
         if label is not None and label.visible >= visibility_floor
     )
-    return Scene(view, labels)
+    return Scene(view, labels, None if ours is None else _tag_box(ours, view))
 
 
 def draw_mobs(
@@ -282,11 +312,74 @@ def draw_mobs(
     :raises LookupError: A placement's mob has no such frame, or no image for
         it.
     """
+    return _draw(view, [_mob_sprite(p, images) for p in placements], overlays)
+
+
+@dataclass(frozen=True, slots=True)
+class _Sprite:
+    """
+    Something labelled to draw: RGBA `pixels`, top left at view pixel
+    `(left, top)`, its class, and the part of `pixels` its label bounds
+    (`x1, y1, x2, y2`), `None` for all of them.
+    """
+
+    pixels: Pixels
+    left: int
+    top: int
+    cls: str
+    labelled: tuple[int, int, int, int] | None = None
+
+
+def _mob_sprite(placement: Placement, images: Images) -> _Sprite:
+    pixels, left, top = _sprite(placement, images)
+    name = placement.mob.name or str(placement.mob.id)
+    return _Sprite(pixels, left, top, class_name(name))
+
+
+def _character_sprite(character: Character) -> _Sprite:
+    player = character.player
+    return _Sprite(
+        player.pixels, character.left, character.top, character.cls, player.box
+    )
+
+
+def _tag_box(
+    character: Character, view: np.ndarray
+) -> tuple[int, int, int, int] | None:
+    """A character's name tag in the view, clipped to it; `None` outside it."""
+    if character.player.tag is None:
+        return None
+    x1, y1, x2, y2 = character.player.tag
     height, width = view.shape[:2]
-    masks: list[tuple[np.ndarray, tuple[int, int, int, int]] | None] = []
-    for placement in placements:
-        sprite, left, top = _sprite(placement, images)
-        masks.append(_paste(view, sprite, left, top))
+    box = (
+        max(character.left + x1, 0),
+        max(character.top + y1, 0),
+        min(character.left + x2, width),
+        min(character.top + y2, height),
+    )
+    return box if box[0] < box[2] and box[1] < box[3] else None
+
+
+def _draw(
+    view: np.ndarray, sprites: Sequence[_Sprite], overlays: Sequence[Overlay]
+) -> tuple[Label | None, ...]:
+    """`draw_mobs` for anything labelled: the sprites in order, then `overlays`."""
+    height, width = view.shape[:2]
+    masks: list[tuple[np.ndarray, np.ndarray, tuple[int, int, int, int]] | None] = []
+    for sprite in sprites:
+        found = _paste(view, sprite.pixels, sprite.left, sprite.top)
+        if found is None:
+            masks.append(None)
+            continue
+        mask, (x0, y0, x1, y1) = found
+        labelled = mask
+        if sprite.labelled is not None:
+            bx1, by1, bx2, by2 = sprite.labelled
+            rows = np.arange(y0, y1)[:, None] - sprite.top
+            columns = np.arange(x0, x1)[None, :] - sprite.left
+            inside = (rows >= by1) & (rows < by2) & (columns >= bx1) & (columns < bx2)
+            labelled = mask & inside
+        masks.append((mask, labelled, (x0, y0, x1, y1)))
     covered = np.zeros((height, width), dtype=bool)
     for overlay in overlays:
         found = _paste(view, overlay.pixels, overlay.left, overlay.top, overlay.cover)
@@ -294,25 +387,27 @@ def draw_mobs(
             mask, (x0, y0, x1, y1) = found
             covered[y0:y1, x0:x1] |= mask
     labels: list[Label | None] = []
-    for placement, found in zip(reversed(placements), reversed(masks), strict=True):
+    for sprite, found in zip(reversed(sprites), reversed(masks), strict=True):
         if found is None:
             labels.append(None)
             continue
-        mask, (x0, y0, x1, y1) = found
+        mask, labelled, (x0, y0, x1, y1) = found
         region = covered[y0:y1, x0:x1]
-        opaque = int(mask.sum())
-        seen = int((mask & ~region).sum())
+        opaque = int(labelled.sum())
+        seen = int((labelled & ~region).sum())
         region |= mask
-        rows = np.flatnonzero(mask.any(axis=1))
-        columns = np.flatnonzero(mask.any(axis=0))
+        if opaque == 0:
+            labels.append(None)
+            continue
+        rows = np.flatnonzero(labelled.any(axis=1))
+        columns = np.flatnonzero(labelled.any(axis=0))
         box = (
             x0 + int(columns[0]),
             y0 + int(rows[0]),
             x0 + int(columns[-1]) + 1,
             y0 + int(rows[-1]) + 1,
         )
-        name = placement.mob.name or str(placement.mob.id)
-        labels.append(Label(class_name(name), box, seen / opaque))
+        labels.append(Label(sprite.cls, box, seen / opaque))
     return tuple(reversed(labels))
 
 
@@ -323,8 +418,9 @@ class _State:
     images: Images
     species: dict[int, MobData]
     spots: list[Spot]
-    views: list[tuple[Camera, np.ndarray]]
+    views: list[tuple[Camera, np.ndarray, tuple[int, int] | None]]
     read: Sprites | None = None
+    dresser: Wardrobe | None = None
     ui: InterfaceSprites | None = None
 
     def sprites(self, cat: Catalogue) -> Sprites:
@@ -332,6 +428,12 @@ class _State:
         if self.read is None:
             self.read = Sprites.read(cat)
         return self.read
+
+    def wardrobe(self, cat: Catalogue) -> Wardrobe:
+        """The catalogue's wardrobe, opened once and kept open with the state."""
+        if self.dresser is None:
+            self.dresser = Wardrobe(cat)
+        return self.dresser
 
 
 type _Key = tuple[str, str, int, tuple[int, int], int | None]
@@ -367,9 +469,9 @@ def _state(
     species = _species(cat, data)
     state = _State(images, species, spots(data, species), [])
     for _ in range(cameras or 0):
-        camera = scene_camera(data, state.spots, client, rng)
+        camera, feet = _scene_camera(data, state.spots, client, rng)
         frame = int(rng.integers(FRAMES))
-        state.views.append((camera, _view(cat, data, camera, frame, images)))
+        state.views.append((camera, _view(cat, data, camera, frame, images), feet))
     states[key] = state
     return state
 
@@ -476,8 +578,18 @@ def scene_camera(
     `CAMERA_ABOVE_FEET` above the feet and up to `CAMERA_LAG` off, clamped to
     the VR bounds. `draw_camera` when there's no spot.
     """
+    return _scene_camera(data, spots, client, rng)[0]
+
+
+def _scene_camera(
+    data: MapData,
+    spots: Sequence[Spot],
+    client: tuple[int, int],
+    rng: np.random.Generator,
+) -> tuple[Camera, tuple[int, int] | None]:
+    """`scene_camera`, and the feet it follows; `None` without a spot."""
     if not spots:
-        return draw_camera(data.vr, client, rng)
+        return draw_camera(data.vr, client, rng), None
     widths = np.array([spot.right - spot.left + 1 for spot in spots], dtype=float)
     spot = spots[int(rng.choice(len(spots), p=widths / widths.sum()))]
     x = int(rng.integers(spot.left, spot.right + 1))
@@ -487,12 +599,13 @@ def scene_camera(
     centre_y = y - CAMERA_ABOVE_FEET + int(rng.integers(-lag_y, lag_y + 1))
     width, height = client
     centred = Camera.centred(data.vr, client)
-    return Camera(
+    camera = Camera(
         _clamped(centre_x, data.vr.left, data.vr.right, width, centred.left),
         _clamped(centre_y, data.vr.top, data.vr.bottom, height, centred.top),
         width,
         height,
     )
+    return camera, (x, y)
 
 
 def draw_camera(
@@ -623,21 +736,23 @@ def _interface(
     data: MapData,
     state: _State,
     camera: Camera,
+    feet: tuple[int, int] | None,
     client: tuple[int, int],
     interface: Interface,
     rng: np.random.Generator,
 ) -> list[Overlay]:
     """
     The interface's overlays, its minimap marking us at the feet the camera
-    implies: `CAMERA_ABOVE_FEET` below its centre (`scene_camera` doesn't say
-    where the character it followed stands).
+    follows; on a map without spots, where the camera implies them:
+    `CAMERA_ABOVE_FEET` below its centre.
     """
     if state.ui is None:
         state.ui = InterfaceSprites.read(cat, data, state.images)
-    feet = (
-        camera.left + camera.width // 2,
-        camera.top + camera.height // 2 + CAMERA_ABOVE_FEET,
-    )
+    if feet is None:
+        feet = (
+            camera.left + camera.width // 2,
+            camera.top + camera.height // 2 + CAMERA_ABOVE_FEET,
+        )
     return interface_overlays(state.ui, interface, feet, client, rng)
 
 
@@ -686,17 +801,6 @@ def _ground(footholds: Iterable[Foothold], spawn: Spawn, x: int) -> int:
                 seen.add(found.id)
                 queue.append(found)
     return _height(start, min(max(x, min(start.x1, start.x2)), max(start.x1, start.x2)))
-
-
-def _spans(foothold: Foothold, x: int) -> bool:
-    return min(foothold.x1, foothold.x2) <= x <= max(foothold.x1, foothold.x2)
-
-
-def _height(foothold: Foothold, x: int) -> int:
-    if foothold.x1 == foothold.x2:
-        return min(foothold.y1, foothold.y2)
-    share = (x - foothold.x1) / (foothold.x2 - foothold.x1)
-    return round(foothold.y1 + share * (foothold.y2 - foothold.y1))
 
 
 def _frame(placement: Placement) -> MobFrame:

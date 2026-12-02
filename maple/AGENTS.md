@@ -89,6 +89,17 @@ virtual px on `WORLD_MAP`:
 - `CheckStillInMap` checks the minimap against `world_map`'s canvas.
 - Mobs found on screen are placed through the camera of the frame they were
   found on (`PositionFusion.camera`, `mob_detection.mobs_in_virtual_px`).
+- Our character is told apart by its name tag (`NameTagFinder`, learned where
+  the minimap puts us), and, when the map's model has a `MyCharacter` class,
+  by that class first, from the first frame, the tag finder behind it
+  (`OwnFirstFinder`, `Character.character_finder`, #680). A `MyCharacter` box
+  is cross-checked with the minimap like our tag.
+- `ON_SCREEN_POSITION`, the box `MobsHitting` and the `smart` source act on,
+  is the box of the character a `fused` read chose (`Fusion.box`: the
+  model's box, or our tag's text just under the feet). Otherwise it is the
+  detection model's (`Character.get_onscreen_position`: a `MyCharacter` box
+  outright, else `OwnCharacterPicker`'s guess), with no minimap check.
+  `position.on_screen` records which answered.
 - `TrialRunner` judges Trials on `POSITION`, to the driver's target in
   virtual px (#397), which it claims `DESTINATION` with for its run (#441).
 

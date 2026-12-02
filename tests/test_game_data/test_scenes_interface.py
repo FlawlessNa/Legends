@@ -394,20 +394,19 @@ def test_compose_scene_draws_the_interface_last_over_everything(
     """The ground (250) is at the view's row 100, so the Block and the Crab
     stand in the bar's rows (95 down)."""
     camera = Camera(0, 150, *SCENE)
-    monkeypatch.setattr(compose, "scene_camera", lambda *_: camera)
+    monkeypatch.setattr(compose, "_scene_camera", lambda *_: (camera, None))
     seen: list[Sequence[Overlay]] = []
-    draw = compose.draw_mobs
+    draw = compose._draw
 
     def recording(
         view: np.ndarray,
-        placements: Sequence[Placement],
-        images: Images,
-        overlays: Sequence[Overlay] = (),
+        sprites: Sequence[compose._Sprite],
+        overlays: Sequence[Overlay],
     ) -> tuple[Label | None, ...]:
         seen.append(overlays)
-        return draw(view, placements, images, overlays)
+        return draw(view, sprites, overlays)
 
-    monkeypatch.setattr(compose, "draw_mobs", recording)
+    monkeypatch.setattr(compose, "_draw", recording)
 
     scene = compose_scene(
         cat, FIELD, rng(), client=SCENE, fill=(1.0, 1.0), interface=ui()
@@ -454,3 +453,15 @@ def test_the_same_seed_gives_the_same_scene_with_its_interface(
 
     assert scenes(7) == first
     assert scenes(8) != first
+
+
+def test_the_minimap_marks_the_feet_the_camera_follows(
+    cat: Catalogue, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+) -> None:
+    camera = Camera(0, 150, *SCENE)
+    monkeypatch.setattr(compose, "_scene_camera", lambda *_: (camera, (123, 250)))
+    spy = mocker.spy(compose, "interface_overlays")
+
+    compose_scene(cat, FIELD, rng(), client=SCENE, fill=(1.0, 1.0), interface=ui())
+
+    assert spy.call_args.args[2] == (123, 250)

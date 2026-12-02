@@ -14,17 +14,19 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from botting.screen import Frame, Status
+from botting.screen import Frame, Reading, Status
 from maple.screen.position import (
     CharacterFinder,
     CharacterSighting,
     NameTagFinder,
+    OwnFirstFinder,
     YoloCharacterFinder,
     tag_upscale,
 )
 from maple.screen.position.characters import (
     TAG_TO_FEET,
     TAG_X_TO_FEET,
+    Covered,
     _channel_max,
     _channel_min,
     _lightest,
@@ -426,9 +428,15 @@ class StubResult:
 
 
 class StubModel:
-    def __init__(self, found: Sequence[Mapping[str, Any]], results: int = 1) -> None:
+    def __init__(
+        self,
+        found: Sequence[Mapping[str, Any]],
+        results: int = 1,
+        classes: Sequence[str] = ("Character", "Mob"),
+    ) -> None:
         self.found = found
         self.results = results
+        self.names = dict(enumerate(classes))
         self.calls: list[dict[str, Any]] = []
 
     def __call__(
@@ -495,6 +503,109 @@ def test_yolo_cannot_tell_ours_apart() -> None:
     finder = YoloCharacterFinder(StubModel([detection("Character", (1, 2, 3, 4), 0.9)]))
     assert finder.learn_own(frame(blank()), (2, 4)) is False
     assert not any(s.own for s in finder.find(frame(blank())).value or [])
+
+
+WITH_OURS = ("Character", "MyCharacter", "Mob")
+"""A map's model trained with our character (#678)."""
+
+
+def test_a_my_character_box_is_ours_from_the_first_frame() -> None:
+    """#680: a model with `MyCharacter` tells ours apart with nothing to
+    learn, and its `MyCharacter` box is a character like its `Character`
+    boxes, marked ours."""
+    model = StubModel(
+        [
+            detection("Character", (100, 50, 140, 120), 0.9),
+            detection("MyCharacter", (500, 200, 530, 260), 0.8),
+            detection("Mob", (300, 300, 340, 360), 0.88),
+        ],
+        classes=WITH_OURS,
+    )
+    finder = YoloCharacterFinder(model)
+    assert finder.learn_own(frame(blank()), (0, 0)) is True
+    assert finder.find(frame(blank())).value == [
+        CharacterSighting((120.0, 120.0), "yolo", 0.9, False, (100, 50, 140, 120)),
+        CharacterSighting((515.0, 260.0), "yolo", 0.8, True, (500, 200, 530, 260)),
+    ]
+
+
+# ------------------------------------------------------------------- own first
+
+
+class Canned:
+    """A finder that answers `reading`, says it can tell ours apart when
+    `knows`, and records what it was taught and asked."""
+
+    def __init__(
+        self,
+        sightings: list[CharacterSighting] | None,
+        knows: bool = False,
+        hidden: CharacterSighting | None = None,
+    ) -> None:
+        self.sightings = sightings
+        self.knows = knows
+        self.hidden = hidden
+        self.taught: list[tuple[float, float]] = []
+        self.finds = 0
+
+    def find(self, frame: Frame) -> Reading[list[CharacterSighting]]:
+        self.finds += 1
+        if self.sightings is None:
+            return Reading.unsure(frame.captured_at, "canned")
+        return Reading.read(self.sightings, frame.captured_at)
+
+    def learn_own(self, frame: Frame, near: tuple[float, float]) -> bool:
+        self.taught.append(near)
+        return self.knows
+
+    def find_own_hidden(
+        self, frame: Frame, near: tuple[float, float], covered: Covered
+    ) -> CharacterSighting | None:
+        return self.hidden
+
+
+MODEL_OURS = CharacterSighting((50, 60), "yolo", 0.9, True, (30, 0, 70, 60))
+MODEL_THEIRS = CharacterSighting((250, 60), "yolo", 0.9, False, (230, 0, 270, 60))
+TAG_OURS = CharacterSighting((51, 61), "name tag", 0.95, True, (30, 66, 72, 78))
+
+
+def test_own_first_gives_the_first_finders_read_when_it_marks_ours() -> None:
+    first, behind = Canned([MODEL_THEIRS, MODEL_OURS]), Canned([TAG_OURS])
+    reading = OwnFirstFinder(first, behind).find(frame(blank()))
+    assert reading.value == [MODEL_THEIRS, MODEL_OURS]
+    assert behind.finds == 0
+
+
+@pytest.mark.parametrize("first", [[MODEL_THEIRS], [], None])
+def test_own_first_gives_the_one_behinds_read_otherwise(
+    first: list[CharacterSighting] | None,
+) -> None:
+    """None marked ours, none found, or the model unsure: our name tag's
+    finder answers, and a character both see is never counted twice."""
+    reading = OwnFirstFinder(Canned(first), Canned([TAG_OURS])).find(frame(blank()))
+    assert reading.value == [TAG_OURS]
+
+
+@pytest.mark.parametrize(
+    ("first", "behind"), [(True, False), (False, True), (True, True), (False, False)]
+)
+def test_own_first_teaches_both_and_tells_ours_once_either_can(
+    first: bool, behind: bool
+) -> None:
+    front, back = Canned([], knows=first), Canned([], knows=behind)
+    finder = OwnFirstFinder(front, back)
+    assert finder.learn_own(frame(blank()), (5, 6)) is (first or behind)
+    assert front.taught == back.taught == [(5, 6)]
+
+
+def test_own_first_looks_for_ours_hidden_where_either_finds_it() -> None:
+    hidden = CharacterSighting((51, 61), "name tag", 0.8, True, (30, 66, 72, 78))
+    finder = OwnFirstFinder(Canned([]), Canned([], hidden=hidden))
+
+    def covered(box: tuple[int, int, int, int]) -> NDArray[np.bool_]:
+        return np.zeros((1, 1), bool)
+
+    assert finder.find_own_hidden(frame(blank()), (51, 61), covered) == hidden
 
 
 # ------------------------------------------------------------------------- speed

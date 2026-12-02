@@ -274,7 +274,7 @@ compares renders against in-game screenshots.
 import numpy as np
 
 from game_data.catalogue import Catalogue
-from game_data.scenes import Damage, Drops, compose_scene
+from game_data.scenes import Damage, Drops, Outfit, Own, Players, compose_scene
 
 with Catalogue.latest() as cat:
     rng = np.random.default_rng(42)
@@ -284,25 +284,33 @@ with Catalogue.latest() as cat:
         rng,
         drops=Drops({"meso:9000000": 0.6, "item:4000014": 0.4}),
         damage=Damage(values=(50, 350)),
+        players=Players(count=(0, 3)),
+        own=Own(Outfit(skin=2, face=21001, weapon=1402002), "OurName"),
     )
     scene.image              # (768, 1366, 3) RGB
     scene.labels             # tuple[Label(cls, box, visible), ...]
+    scene.own_tag            # our name tag's box, or None
 ```
 
 `compose_scene(cat, map, rng, *, client=(1366, 768), fill=(0.3, 1.0),
 wander=120, visibility_floor=0.3, cameras=None, drops=None, damage=None,
-interface=None)` is one synthetic client screen of a map, with its mobs drawn
-near their spawn points, what the client draws over them, and its UI, for
-training a detection model on. It reads the catalogue and the image store,
-never the client, and knows nothing of YOLO or `ml_training`. Players aren't
-drawn (they can be composed on their own: "Composing a player").
+players=None, own=None, interface=None)` is one synthetic client screen of a
+map, with its mobs drawn near their spawn points, other players and ours, what
+the client draws over them, and its UI, for training a detection model on. It
+reads the catalogue and the image store, never the client, and knows nothing
+of YOLO or `ml_training`.
 
 `synth` (`python -m ml_training synth MAP`) takes these settings from the
 map's `configs/synthetic/<map id>.json`: `fill`, `wander`, `drops`, `damage`,
-`interface`, and optionally `visibility_floor` and `cameras`, each as below,
-and records them in the model's `recipe.json`. A map with no file is drawn
-with neither drops, damage nor UI, with a warning naming the file.
-`configs/synthetic/10003061.json` is one judged by eye.
+`players`, `interface`, and optionally `visibility_floor` and `cameras`, each
+as below, and records them in the model's `recipe.json`. A map with no file is
+drawn with neither drops, damage, players nor UI, with a warning naming the
+file. `configs/synthetic/10003061.json` is one judged by eye. Our character
+comes from `configs/synthetic/my_character.json`, gitignored because its name
+is the maintainer's: `name`, `outfit` (`Outfit`'s fields, item IDs), and
+optionally `tag` and `share`. The model's recipe records the outfit and only
+that a name was set, a rerun reads the name from the file again, and the
+samples black out our tag.
 
 - **Spots.** Each of the map's `mob` spawns has a spot (`spots`): the extent
   of its foothold chain (`prev`/`next`, walls skipped) inside its
@@ -358,13 +366,30 @@ with neither drops, damage nor UI, with a warning naming the file.
   naming it. The layout constants (the slot, the rise, the overlap, the
   jitter) are first guesses, in `game_data/scenes/occluders.py`, to be judged
   by eye.
+- **Players** (`Players(count=(0, 3), styled=0.2, climbing=0.15)`). A count
+  drawn in `count`, each from `Wardrobe.draw` ("Composing a player"). A
+  `climbing` share hang on a rope or ladder in view, when there is one, in
+  its `ladder` or `rope` pose, their feet between its ends. The others stand
+  on one of the map's footholds in view (walls aside), drawn by its columns in
+  view, at its height, in any pose but climbing. Each has a made-up name (4 to
+  12 letters and digits, a letter first) in a tag: plain, or for a `styled`
+  share one of `UI/NameTag.img`'s styles. A player goes at a random place in
+  the mobs' drawing order. Labelled `Character`.
+- **Ours** (`Own(outfit, name, tag=None, share=0.8)`). In a `share` of the
+  scenes, our character stands at the feet the camera follows (above), in a
+  pose of its outfit that isn't climbing, in front of every mob and player.
+  On a map without spots, it stands on a foothold in view as a player would.
+  An outfit that composes in none of its poses raises `LookupError`.
+  Labelled `MyCharacter`. `Scene.own_tag` is its tag's box, for whatever
+  shows a scene outside training to hide.
 - **Labels.** `Label(cls, box, visible)`. `box` is `(x1, y1, x2, y2)` in the
   view's pixels, `x2` and `y2` one past the last: the bounds of the drawn
   sprite's opaque pixels (alpha > 0) inside the view, not its `lt`/`rb`
-  hitbox. `visible` is the share of those pixels that nothing drawn after it
-  covers: a mob, a drop in front, a damage number, or the UI. A label under
-  `visibility_floor` is dropped; the mob stays in the image. A mob with no
-  pixel in the view has no label.
+  hitbox; a character's, those of its box, its tag excluded (`Player.box`).
+  `visible` is the share of those pixels that nothing drawn after it covers:
+  a mob, a character or its tag, a drop in front, a damage number, or the UI.
+  A label under `visibility_floor` is dropped; the mob stays in the image. A
+  mob with no pixel in the view has no label.
 - **Class names** are the catalogue's mob names with spaces and dots removed
   (`class_name`), the form the bot's `_is_detectable_by_model` compares. Two
   species of one class name in a map raise `SceneError`, naming both IDs. A
@@ -424,11 +449,9 @@ the client's size, then only its own box is scaled.
   the minimap's translucent map area included, except on the chat's backdrop:
   there, only pixels at least `COVER_ALPHA` (192) opaque hide anything (its
   text and bands), so a mob behind the log is still labelled.
-- **Our marker** is at the feet the camera implies, `CAMERA_ABOVE_FEET` below
-  its centre: `scene_camera` doesn't say where the character it follows
-  stands. So the marker can be off that character by the camera's lag (up to
-  120 virtual px, under 8 canvas px), or by more where the camera is clamped
-  at the map's edge.
+- **Our marker** is at the feet the camera follows, where our character
+  stands when it's drawn. On a map without spots, it's at the feet the camera
+  implies instead, `CAMERA_ABOVE_FEET` below its centre.
 - **Determinism.** The UI's draws come from the `rng` after the occluders',
   so a scene drawn without it is the same as before.
 
