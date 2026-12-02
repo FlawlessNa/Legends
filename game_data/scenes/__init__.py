@@ -1,6 +1,6 @@
 """
-Scenes: synthetic client screens of a map, with its mobs drawn on their
-spawns, and a label per mob, for training a detection model. They're drawn
+Scenes: synthetic client screens of a map, with its mobs drawn near their
+spawn points, and a label per mob, for training a detection model. They're drawn
 from the catalogue and the image store, never the client, and know nothing of
 any model or its training.
 
@@ -12,10 +12,11 @@ The public API (`compose`):
 - `draw_mobs(view, placements, images, overlays)`: draws `Placement`s over a
   view, then `Overlay`s over them, and labels each mob, the step
   `compose_scene` draws its mobs through.
-- `occluders`: the drops and damage numbers `compose_scene` draws over mobs
-  when its `occluders` asks for them, laid out as `Overlay`s. `OCCLUDERS`
-  names their kinds.
-- `draw_camera`: a scene's camera, drawn inside the map's VR bounds.
+- `Drops`, `Damage`: a map's drops and damage numbers, which `compose_scene`
+  draws over mobs when given them (`occluders`), laid out as `Overlay`s.
+- `scene_camera`: a scene's camera, following a character standing where the
+  map's mobs can (`spots`); `draw_camera`, one drawn anywhere in the map's VR
+  bounds, for a map with no spot.
 - `class_name`: a mob's class, its name with spaces and dots removed, the form
   the bot compares a model's classes with.
 - `map_classes`: the classes a map's scenes can label, sorted by name.
@@ -39,22 +40,25 @@ Players and the UI aren't drawn in scenes.
 from . import occluders
 from .compose import (
     ACTIONS,
+    FILL,
     FLY_LIFT,
-    MOBS,
     SCENES_VERSION,
     VISIBILITY_FLOOR,
+    WANDER,
     Label,
     Placement,
     Scene,
     SceneError,
+    Spot,
     class_name,
     compose_scene,
     draw_camera,
     draw_mobs,
     map_classes,
+    scene_camera,
+    spots,
 )
-from .occluders import KINDS as OCCLUDERS
-from .occluders import Overlay
+from .occluders import Damage, Drops, Overlay
 from .players import (
     PLAYER_ACTIONS,
     SKINS,
@@ -73,16 +77,18 @@ from .players import (
 
 __all__ = [
     "ACTIONS",
+    "FILL",
     "FLY_LIFT",
-    "MOBS",
-    "OCCLUDERS",
     "PLAYER_ACTIONS",
     "SCENES_VERSION",
     "SKINS",
     "SLOTS",
     "VISIBILITY_FLOOR",
+    "WANDER",
     "WEAPON_TYPES",
     "Coverage",
+    "Damage",
+    "Drops",
     "Label",
     "Look",
     "MissingFrame",
@@ -93,6 +99,7 @@ __all__ = [
     "Player",
     "Scene",
     "SceneError",
+    "Spot",
     "Wardrobe",
     "WeaponType",
     "class_name",
@@ -102,4 +109,6 @@ __all__ = [
     "draw_mobs",
     "map_classes",
     "occluders",
+    "scene_camera",
+    "spots",
 ]
