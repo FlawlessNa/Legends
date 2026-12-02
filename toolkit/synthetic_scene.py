@@ -24,12 +24,15 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, default=Path("scene.png"))
     parser.add_argument("--boxes", action="store_true", help="draw the labels")
     parser.add_argument("--no-occluders", action="store_true")
+    parser.add_argument("--no-interface", action="store_true", help="draw no UI")
     args = parser.parse_args()
 
     with Catalogue.latest() as cat:
         settings = compose_settings(*map_config(cat.map(args.map).id))
         if args.no_occluders:
             settings |= {"drops": None, "damage": None}
+        if args.no_interface:
+            settings |= {"interface": None}
         scene = compose_scene(
             cat, args.map, np.random.default_rng(args.seed), **settings
         )

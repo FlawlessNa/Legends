@@ -12,5 +12,10 @@
     "count": [0, 3],
     "values": [50, 350],
     "sets": ["NoRed0", "NoCri0"]
+  },
+  "interface": {
+    "elements": ["status_bar", "minimap", "quick_slots", "chat"],
+    "client": [1920, 1080],
+    "chat_lines": [0, 6]
   }
 }

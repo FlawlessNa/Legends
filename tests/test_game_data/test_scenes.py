@@ -10,7 +10,9 @@ whose images are blocks of plain colours:
   50x50 white one fixed to the map at (300, 150). Two footholds: `1`, flat at y 250 from x 0 to 300, then `2`, up to y 150 at x
   600. A Block spawns on `1` with `[rx0, rx1] = [20, 500]`, so it walks onto
   `2`; a Bat, which flies, on `1` in `[100, 200]`; a Crab in `[400, 500]`;
-  and a Ghost, which has no sprite.
+  and a Ghost, which has no sprite. An NPC stands at (200, 250), a portal of
+  type 2 is at (580, 150), and its minimap is a 50x20 grey canvas at `mag` 4,
+  centred on (0, 0), with the map mark `Test`.
 - `201`, "Scene Road: Small", VR `(0, 0)` to `(100, 50)`, all white.
 - `202`, "Scene Road: Twins": a Mr. Snail and a Mr Snail.
 
@@ -22,6 +24,13 @@ on the ground; a meso of two yellow frames, 6x6 and 2x6, likewise; and the
 digit sets `NoRed0`, each digit 12x10 blue at origin `(6, 10)`, and `NoRed1`,
 16x14 red at `(8, 14)`.
 
+The interface's UI (`interface_images`, `map_helper`): a 600x20 white status
+bar, its other parts small blocks at made-up origins and vectors; a white
+151x114 quick-slot panel at `vector:offset` (500, -120) from the bar's point,
+with 14 red 6x6 key labels; the minimap's frame in white pieces of the real
+sizes around a black centre; and 4x4 yellow `user`, 3x3 `npc` and `portal`
+markers.
+
 Most tests use a 200 by 100 client, so that the view is smaller than `200`.
 """
 
@@ -29,6 +38,7 @@ import itertools
 import logging
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -55,6 +65,7 @@ from game_data.scenes import (
     scene_camera,
     spots,
 )
+from game_data.scenes.interface import BAR_BUTTONS
 from tests.test_game_data import wz_writer as w
 from tests.test_game_data.test_catalogue import foothold_tree
 from tests.test_game_data.test_catalogue_mobs_skills import mob_info
@@ -78,6 +89,11 @@ FIELD_VR = Bounds(0, 0, 600, 300)
 CLIENT = (200, 100)
 
 GREY: Rgba = (128, 128, 128, 255)
+BLACK: Rgba = (0, 0, 0, 255)
+BAR_SIZE = (600, 20)
+QUICK_OFFSET = (500, -120)
+MINIMAP_SIZE = (50, 20)
+MINIMAP_MAG = 4
 
 BLOCK = 100100
 BAT = 100200
@@ -113,8 +129,11 @@ def _mob(mob_id: int, x: int, rx0: int, rx1: int, fh: int = 1) -> list[w.Propert
 
 
 def field_map() -> list[w.Property]:
+    info = _info((0, 0, 600, 300))
+    npc = [w.String("type", "n"), w.String("id", "9000"), *_ints(x=200, y=250)]
+    npc += _ints(cy=250, fh=1, rx0=200, rx1=200, f=0)
     return [
-        _info((0, 0, 600, 300)),
+        w.Prop("info", [*info.children, w.String("mapMark", "Test")]),
         foothold_tree((1, 0, 250, 300, 250, 0, 2), (2, 300, 250, 600, 150, 1, 0)),
         _numbered(
             "life",
@@ -122,6 +141,19 @@ def field_map() -> list[w.Property]:
             _mob(BAT, 150, 100, 200),
             _mob(CRAB, 450, 400, 500, fh=2),
             _mob(GHOST, 60, 20, 100),
+            npc,
+        ),
+        _numbered(
+            "portal",
+            [w.String("pn", "east"), *_ints(pt=2, x=580, y=150, tm=999999999)]
+            + [w.String("tn", "")],
+        ),
+        w.Prop(
+            "miniMap",
+            [
+                solid("canvas", MINIMAP_SIZE[0], MINIMAP_SIZE[1], GREY),
+                *_ints(centerX=0, centerY=0, mag=MINIMAP_MAG, width=600, height=300),
+            ],
         ),
         _numbered(
             "back",
@@ -293,6 +325,108 @@ def basic_effects() -> list[w.Prop]:
     return [digits("NoRed0", 12, 10, BLUE), digits("NoRed1", 16, 14, RED)]
 
 
+def _canvases(
+    *named: tuple[str, int, int, Rgba, int, int],
+    vectors: Sequence[tuple[str, int, int]] = (),
+) -> list[w.Property]:
+    """Solid canvases, each `(path, width, height, colour, origin x, y)`, and
+    vectors, each `(path, x, y)`, a path's steps nested in props."""
+    tree: dict[str, Any] = {}
+
+    def node_of(path: str) -> tuple[dict[str, Any], str]:
+        *props, name = path.split("/")
+        node = tree
+        for prop in props:
+            node = node.setdefault(prop, {})
+        return node, name
+
+    for path, width, height, colour, x, y in named:
+        node, name = node_of(path)
+        node[name] = solid(name, width, height, colour, origin(x, y))
+    for path, x, y in vectors:
+        node, name = node_of(path)
+        node[name] = w.Vector(name, x, y)
+
+    def built(node: dict[str, Any]) -> list[w.Property]:
+        return [
+            w.Prop(key, built(value)) if isinstance(value, dict) else value
+            for key, value in node.items()
+        ]
+
+    return built(tree)
+
+
+def status_bar() -> list[w.Property]:
+    """`UI/StatusBar.img`: a white 600x20 bar, the rest small blocks."""
+    buttons = [(f"button:{b}/normal/0", 2, 2, GREEN, -500, -2) for b in BAR_BUTTONS]
+    glyphs = ["slash", "[", "]", "%", ".", ","] + [str(d) for d in range(10)]
+    scroll = [(f"chat/VScr/enabled/{p}", 15, 13) for p in ("prev0", "next0", "base")]
+    scroll += [(f"chat/VScr/enabled/thumb{n}", 15, 1) for n in range(3)]
+    return [
+        *_canvases(
+            ("backgrnd2", *BAR_SIZE, WHITE, 0, 0),
+            ("canvas:backgrnd1", 590, 16, GREY, -5, -2),
+            ("gauge/layer:gaugeHp", 20, 4, RED, -100, -12),
+            ("gauge/layer:gaugeMp", 20, 4, BLUE, -130, -12),
+            ("gauge/layer:gaugeExp", 20, 4, YELLOW, -160, -12),
+            ("layer:gaugeCover", 1, 1, NOTHING, 0, 0),
+            ("canvas:gaugeLabel", 2, 2, GREEN, -400, -2),
+            ("chat/button:ChatTargetSelect/normal/0", 2, 2, GREEN, -8, -11),
+            ("button:ChatLogMin/normal/0", 2, 2, GREEN, -539, -14),
+            *buttons,
+            *((f"lvNumber/{d}", 3, 4, RED, 0, 0) for d in range(10)),
+            *((f"gauge/number/{g}", 2, 3, RED, 0, 0) for g in glyphs),
+            *((path, w_, h, BLUE, 0, 0) for path, w_, h in scroll),
+            vectors=(
+                ("vector:posNumberLv", 20, 2),
+                ("vector:posJob", 40, 2),
+                ("vector:posName", 40, 9),
+                ("gauge/vector:posNumberHp", 100, 8),
+                ("gauge/vector:posNumberMp", 130, 8),
+                ("gauge/vector:posNumberExp", 160, 8),
+            ),
+        ),
+    ]
+
+
+def interface_images() -> list[w.Img]:
+    """The UI images the interface draws from (`test_scenes_interface`)."""
+    minimap = [
+        *((f"MaxMap/{p}", 6, 72, WHITE, 0, 0) for p in ("nw", "ne")),
+        ("MaxMap/n", 1, 72, WHITE, 0, 0),
+        *((f"MaxMap/{p}", 6, 1, WHITE, 0, 0) for p in ("w", "e")),
+        ("MaxMap/c", 1, 1, BLACK, 0, 0),
+        *((f"MaxMap/{p}", 6, 15, WHITE, 0, 0) for p in ("sw", "se")),
+        ("MaxMap/s", 1, 15, WHITE, 0, 0),
+        ("title", 40, 5, RED, 0, 0),
+        ("BtMin/normal/0", 12, 12, RED, 0, 0),
+        ("BtMap/normal/0", 36, 12, RED, 0, 0),
+    ]
+    quick = [("layer:3row_background", 151, 114, WHITE, 0, 0)]
+    quick += [(f"key/{k}", 6, 6, RED, 0, 0) for k in range(1, 15)]
+    return [
+        w.Img("StatusBar.img", status_bar()),
+        w.Img("MiniMap.img", _canvases(*minimap)),
+        w.Img(
+            "QuickSlot.img",
+            _canvases(*quick, vectors=(("vector:offset", *QUICK_OFFSET),)),
+        ),
+        w.Img(
+            "Basic.img",
+            _canvases(*((f"ItemNo/{d}", 3, 4, BLUE, 0, 0) for d in range(10))),
+        ),
+    ]
+
+
+def map_helper() -> list[w.Property]:
+    return _canvases(
+        ("minimap/user", 4, 4, YELLOW, 2, 2),
+        ("minimap/npc", 3, 3, GREEN, 0, 0),
+        ("minimap/portal", 3, 3, BLUE, 0, 0),
+        ("mark/Test", 10, 10, RED, 0, 0),
+    )
+
+
 def write_scenes_client(data: Path) -> Path:
     """The client described above, in `data`."""
     w.write_tree(
@@ -301,6 +435,7 @@ def write_scenes_client(data: Path) -> Path:
         parts=[
             [
                 w.Img("Physics.img", [w.Float("walkSpeed", 125.0)]),
+                w.Img("MapHelper.img", map_helper()),
                 w.Dir("Back", [w.Img("stest.img", back_assets())]),
             ]
         ],
@@ -321,6 +456,7 @@ def write_scenes_client(data: Path) -> Path:
     w.write_pack(data / "Packs" / "Mob_00000.ms", mobs())
     w.write_tree(data / "Item", items(), ini=False)
     w.write_tree(data / "Effect", [w.Img("BasicEff.img", basic_effects())], ini=False)
+    w.write_tree(data / "UI", interface_images(), ini=False)
     return data
 
 

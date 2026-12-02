@@ -163,6 +163,7 @@ with Sprites.latest() as sprites:         # or Sprites.open(build_id, root=...)
     digit.rgba, digit.origin               # H×W×4 uint8 RGBA, and (x, y)
     sprites.vector("UI/StatusBar.img/gauge/vector:posNumberHp")  # (x, y)
     sprites.children("UI/StatusBar.img/gauge")                   # list[str]
+    sprites.text("Map/Map/Map0/010003061.img/info/mapMark")      # str
     sprites.raw_data("UI/Font/NotoSansKRMedium.img/FONT_DATA")   # bytes
 ```
 
@@ -176,7 +177,8 @@ any node of any image by path, from `raw.sqlite` and the stores alone.
 - **`canvas`** returns a frozen `Sprite`: `path`, `rgba` (read-only), and
   `origin`, `(0, 0)` when the canvas has none. **`vector`** returns `(x, y)`.
   **`children`** returns the node's child names in the client's order; a
-  canvas's properties (`origin`, `z`...) are among its children.
+  canvas's properties (`origin`, `z`...) are among its children. **`text`**
+  returns a string node's value.
 - **UOLs** are followed on the way and at the end, as the catalogue follows
   them.
 - **`SpriteNotFound`** (a `LookupError`) names the path, for an unknown image,
@@ -288,17 +290,18 @@ with Catalogue.latest() as cat:
 ```
 
 `compose_scene(cat, map, rng, *, client=(1366, 768), fill=(0.3, 1.0),
-wander=120, visibility_floor=0.3, cameras=None, drops=None, damage=None)` is
-one synthetic client screen of a map, with its mobs drawn near their spawn
-points, and what the client draws over them, for training a detection model
-on. It reads the catalogue and the image store, never the client, and knows
-nothing of YOLO or `ml_training`. Players and the UI aren't drawn (players can
-be composed on their own: "Composing a player").
+wander=120, visibility_floor=0.3, cameras=None, drops=None, damage=None,
+interface=None)` is one synthetic client screen of a map, with its mobs drawn
+near their spawn points, what the client draws over them, and its UI, for
+training a detection model on. It reads the catalogue and the image store,
+never the client, and knows nothing of YOLO or `ml_training`. Players aren't
+drawn (they can be composed on their own: "Composing a player").
 
 `synth` (`python -m ml_training synth MAP`) takes these settings from the
 map's `configs/synthetic/<map id>.json`: `fill`, `wander`, `drops`, `damage`,
-and optionally `visibility_floor` and `cameras`, each as below. A map with no
-file is drawn with neither drops nor damage, with a warning naming the file.
+`interface`, and optionally `visibility_floor` and `cameras`, each as below,
+and records them in the model's `recipe.json`. A map with no file is drawn
+with neither drops, damage nor UI, with a warning naming the file.
 `configs/synthetic/10003061.json` is one judged by eye.
 
 - **Spots.** Each of the map's `mob` spawns has a spot (`spots`): the extent
@@ -359,7 +362,7 @@ file is drawn with neither drops nor damage, with a warning naming the file.
   view's pixels, `x2` and `y2` one past the last: the bounds of the drawn
   sprite's opaque pixels (alpha > 0) inside the view, not its `lt`/`rb`
   hitbox. `visible` is the share of those pixels that nothing drawn after it
-  covers: a mob, a drop in front, or a damage number. A label under
+  covers: a mob, a drop in front, a damage number, or the UI. A label under
   `visibility_floor` is dropped; the mob stays in the image. A mob with no
   pixel in the view has no label.
 - **Class names** are the catalogue's mob names with spaces and dots removed
@@ -381,6 +384,96 @@ through it directly.
 
 Whether scenes look like the game (views, placement, parallax, occluders) is
 the maintainer's to judge, by eye, on the extract.
+
+### The interface
+
+`Interface(elements=("status_bar", "minimap", "quick_slots", "chat"),
+client=(1920, 1080), chat_lines=(0, 6))` is the client's UI, which
+`compose_scene` draws over everything, last, in screen space
+(`game_data/scenes/interface.py`). A model then learns that the UI is neither
+a mob nor a character, and still finds a mob half under it. The bot can't play
+with the UI hidden: it reads HP and MP off the status bar and its position off
+the minimap.
+
+In a map's settings file it is `"interface": {"elements": [...], "client":
+[1920, 1080], "chat_lines": [0, 6]}`, any key left out taking its default; an
+unknown or repeated element, a size that isn't positive or more than
+`LOG_ROWS` (6) chat lines raise `SynthError` naming the file. It costs about
+40 ms a scene on 10003061 (47 against 9 without it): each element is drawn at
+the client's size, then only its own box is scaled.
+
+- **Laid out for a client, scaled to the scene.** The client draws its UI 1:1
+  at its own size, and above 1366x768 renders the play area smaller and
+  upscales it: a 1920x1080 client's play area is 1366x768. A scene is the play
+  area, so the UI is laid out at `client`'s size from its sprites, then each
+  element is scaled down to the scene's size, by area: a 1920x1080 client's UI
+  is drawn at 1366/1920 of its sprites' size on a 1366x768 scene. The scene
+  must be as large as the client or smaller, and of the same aspect, or
+  `compose_scene` raises `ValueError`.
+- **The elements**, each from its sprites, where the client draws it: the
+  status bar (HP, MP and EXP drawn to random shares, a made-up level,
+  numbers, job and name), the quick slots (3 rows of 4, each holding a
+  consumable's icon with a count, a skill's icon, or nothing, every one with a
+  key label), the chat (its log over a half-opaque black backdrop, with
+  `chat_lines` made-up lines: plain, yellow system lines, or on a megaphone's
+  band) and the minimap (the map's own `miniMap/canvas` in its frame, with
+  the map's mark, street and name, NPC and portal markers, and ours where the
+  camera's character is). Text is in Pillow's bundled font, a stand-in for
+  the client's. Nothing is cut out of a real frame.
+- **Covering.** Every UI pixel hides what's under it for a label's `visible`,
+  the minimap's translucent map area included, except on the chat's backdrop:
+  there, only pixels at least `COVER_ALPHA` (192) opaque hide anything (its
+  text and bands), so a mob behind the log is still labelled.
+- **Our marker** is at the feet the camera implies, `CAMERA_ABOVE_FEET` below
+  its centre: `scene_camera` doesn't say where the character it follows
+  stands. So the marker can be off that character by the camera's lag (up to
+  120 virtual px, under 8 canvas px), or by more where the camera is clamped
+  at the map's edge.
+- **Determinism.** The UI's draws come from the `rng` after the occluders',
+  so a scene drawn without it is the same as before.
+
+**Where each element is, and how it was measured.** On frame set v3's 144
+frames at 1920x1080 (Henesys, Henesys Market, Ellinia, Damp Forest), with
+exact template matches of the UI's sprites, and with the pixels that are equal
+on 90% of 29 frames spread across the four maps (only the UI stays put while
+the maps change). `toolkit/interface_check.py` measures it again, and checks a
+1920x1080 interface drawn by the module against those frames, printing only
+counts. Positions are client pixels at 1920x1080, then scene pixels on a
+1366x768 scene (x times 1366/1920, y times 768/1080):
+
+| Element | At 1920x1080 | On a 1366x768 scene | Where it comes from |
+| --- | --- | --- | --- |
+| Status bar | x 556 to 1364, y 1007 to 1080 (808x73) | x 395.6 to 970.4, y 716.1 to 768 (575x52) | Its point is `((width - 808) // 2, height - 73)`, `backgrnd2` centred on the bottom edge, as `canvas:gaugeLabel` matches at every size of v3, 800x600 to 1920x1200. Its parts by their origins from it. |
+| Quick slots | x 1210 to 1361, y 900 to 1014 (151x114) | x 860.9 to 968.3, y 640 to 721.1 (107x81) | `layer:3row_background`, its origin at the bar's point plus `vector:offset`. Its key labels match 35 px apart across and 34 down, the first 9 px from its corner; counts 18 px below a label. |
+| Chat log | x 560 to 1126, y 911 to 1013 (566x102) | x 398.4 to 801.1, y 647.8 to 720.4 (403x73) | From the bar's point, where the target button and the log toggle match: the backdrop from 4 right and 96 up to 555 right and 6 down, the scroll bar's up arrow at 555 right and 96 up; the rows as `maple.screen.chat` reads them. |
+| Minimap (10003061) | x 7 to 229, y 0 to 153 (222x153) | x 5 to 162.9, y 0 to 108.8 (158x109) | `MaxMap`'s frame at (7, 0), where the maintainer's client has it (the player moves it). The map area is as wide as the canvas within 130 to 210 px, and as tall up to 112 (Henesys's 431x74 canvas shows 210x74, Ellinia's 171x318 171x112, Damp Forest's 92x158 130x112). A larger canvas is a window centred on our feet's canvas pixel. |
+
+What the check finds. An element's fixed parts are the pixels that two draws
+with different seeds share: its sprites, not its made-up numbers, icons or
+lines.
+
+- **Status bar:** 94.8% of its fixed, static pixels are the frames' colour, to
+  2 levels. The rest is the player's own level, name, numbers and gauges.
+- **Quick slots:** 67.4%: the panel, where the player's own icons and labels
+  don't cover it.
+- **Chat:** 18.1%, the scroll bar's up arrow, `prev0`, alone. Below it MSCW
+  draws its own scroll bar, not `VScr`'s sprites, which stand in for it. The
+  backdrop and the lines are translucent or made up, so they aren't compared.
+  MSCW doesn't draw `chat/canvas:chatedit` either: the bar's own pixels are
+  there.
+- **Minimap:** its frame pieces are 98.7% equal on Henesys and Henesys
+  Market, 96.9% on Ellinia (Damp Forest's frames, from v1, have the minimap
+  elsewhere). Its opaque map area is 65.7 to 69.3% equal, frame by frame at
+  each frame's labelled feet: its window is the best-matching one on every
+  Henesys and Ellinia frame sampled, to a pixel, and the rest is markers that
+  aren't the frames' (other players; NPCs drawn about 14 px above their
+  point).
+
+Not measured: where icons sit in a slot beyond what the frames show (2 px off
+the label), the chat's font, the megaphone bands' opacity (drawn opaque,
+between the colours `maple.screen.chat` saw), the minimap's least height, and
+every client size but 1920x1080. Whether a model trained with the UI stops
+boxing it on real screens takes a live run.
 
 ## Composing a player
 

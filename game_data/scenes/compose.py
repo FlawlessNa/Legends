@@ -28,12 +28,15 @@ kill sites, behind or in front of the mobs at random. A site's count is
 spot overlapping the view, `x` uniform in its columns there, with `per_site`
 drops fanned `spread` pixels apart on its ground. `damage`
 (`occluders.Damage`) numbers are above mobs with a pixel in the view, in
-front.
+front. Over everything, last, `interface` (`interface.Interface`) draws the
+client's UI in screen space, laid out for its client size and scaled to the
+scene's.
 
 **Labels** (`draw_mobs`). A mob's box is the bounds of its drawn sprite's
 opaque pixels (alpha > 0) inside the view, not its `lt`/`rb` hitbox.
 `visible` is the share of those pixels that nothing drawn after it covers,
-mobs and occluders alike. A label under `visibility_floor` is dropped; the
+mobs and occluders alike, the UI included (but for the chat log's
+see-through backdrop, `interface.COVER_ALPHA`). A label under `visibility_floor` is dropped; the
 mob stays in the image.
 
 **Determinism.** Every draw comes from the `rng`, in a fixed order, so the
@@ -62,9 +65,10 @@ from game_data.render import VIEWPORT, Camera, Images, render_map
 from game_data.render.placement import top_left
 
 from . import occluders as occ
+from .interface import Interface, InterfaceSprites, interface_overlays
 from .occluders import Damage, Drops, Overlay, Sprites, check_range
 
-SCENES_VERSION: Final = 3
+SCENES_VERSION: Final = 4
 """Bumped whenever the same arguments and seed would give another scene."""
 
 ACTIONS: Final = ("stand", "move", "hit1", "die1")
@@ -190,6 +194,7 @@ def compose_scene(
     cameras: int | None = None,
     drops: Drops | None = None,
     damage: Damage | None = None,
+    interface: Interface | None = None,
 ) -> Scene:
     """
     One synthetic screen of a map, and its labels.
@@ -205,12 +210,15 @@ def compose_scene(
         time this `rng` composes the map, and each scene picks one of them.
     :param drops: The map's drops; `None` draws none.
     :param damage: The map's damage numbers; `None` draws none.
+    :param interface: The client's UI, drawn over everything; `None` draws
+        none.
     :raises LookupError: As `Catalogue.map` does.
     :raises SceneError: Two species of the map share a class name.
     :raises RenderError: As `render_map` does.
     :raises ValueError: `fill` isn't `0 <= min <= max <= 1`, `wander` is
-        negative, `cameras` isn't positive, or the catalogue has no sprite for
-        a drop or digit set asked for.
+        negative, `cameras` isn't positive, the catalogue has no sprite for
+        a drop or digit set asked for, or the store for a UI sprite, or the
+        `client` can't show the interface's (`interface_overlays`).
     """
     check_range("fill", fill)
     if fill[1] > 1:
@@ -242,6 +250,8 @@ def compose_scene(
             placement = shown[int(rng.integers(len(shown)))]
             x, y = _head(placement, state.images)
             front += occ.damage(pairs, damage.values, state.images, x, y, rng)
+    if interface is not None:
+        front += _interface(cat, data, state, camera, client, interface, rng)
     for overlay in behind:
         _paste(view, overlay.pixels, overlay.left, overlay.top)
     drawn = draw_mobs(view, placements, state.images, front)
@@ -279,7 +289,7 @@ def draw_mobs(
         masks.append(_paste(view, sprite, left, top))
     covered = np.zeros((height, width), dtype=bool)
     for overlay in overlays:
-        found = _paste(view, overlay.pixels, overlay.left, overlay.top)
+        found = _paste(view, overlay.pixels, overlay.left, overlay.top, overlay.cover)
         if found is not None:
             mask, (x0, y0, x1, y1) = found
             covered[y0:y1, x0:x1] |= mask
@@ -315,6 +325,7 @@ class _State:
     spots: list[Spot]
     views: list[tuple[Camera, np.ndarray]]
     read: Sprites | None = None
+    ui: InterfaceSprites | None = None
 
     def sprites(self, cat: Catalogue) -> Sprites:
         """The catalogue's occluder sprites, read once."""
@@ -607,6 +618,29 @@ def _drops(
     return found
 
 
+def _interface(
+    cat: Catalogue,
+    data: MapData,
+    state: _State,
+    camera: Camera,
+    client: tuple[int, int],
+    interface: Interface,
+    rng: np.random.Generator,
+) -> list[Overlay]:
+    """
+    The interface's overlays, its minimap marking us at the feet the camera
+    implies: `CAMERA_ABOVE_FEET` below its centre (`scene_camera` doesn't say
+    where the character it followed stands).
+    """
+    if state.ui is None:
+        state.ui = InterfaceSprites.read(cat, data, state.images)
+    feet = (
+        camera.left + camera.width // 2,
+        camera.top + camera.height // 2 + CAMERA_ABOVE_FEET,
+    )
+    return interface_overlays(state.ui, interface, feet, client, rng)
+
+
 def _in_view(placement: Placement, images: Images, camera: Camera) -> bool:
     """Whether any of a placed mob's opaque pixels is in the view."""
     pixels, left, top = _sprite(placement, images)
@@ -691,14 +725,15 @@ def _sprite(placement: Placement, images: Images) -> tuple[Pixels, int, int]:
 
 
 def _paste(
-    view: np.ndarray, pixels: Pixels, left: int, top: int
+    view: np.ndarray, pixels: Pixels, left: int, top: int, cover: int = 1
 ) -> tuple[np.ndarray, tuple[int, int, int, int]] | None:
     """
     Lays RGBA `pixels` over the RGB `view` by their alpha, top left at
     `(left, top)`.
 
-    :returns: Their opaque pixels in the view, as a mask, and the region of
-        the view `(x0, y0, x1, y1)` it covers; `None` when there are none.
+    :returns: Their pixels in the view at least `cover` opaque, as a mask, and
+        the region of the view `(x0, y0, x1, y1)` it covers; `None` when there
+        are none.
     """
     height, width = pixels.shape[:2]
     x0, y0 = max(left, 0), max(top, 0)
@@ -711,7 +746,7 @@ def _paste(
     target = view[y0:y1, x0:x1].astype(np.float32)
     colour = source[..., :3].astype(np.float32) * alpha + target * (1 - alpha)
     view[y0:y1, x0:x1] = np.rint(colour).astype(np.uint8)
-    mask = source[..., 3] > 0
+    mask = source[..., 3] >= cover
     if not mask.any():
         return None
     return mask, (x0, y0, x1, y1)

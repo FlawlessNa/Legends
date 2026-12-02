@@ -14,6 +14,9 @@ The public API (`compose`):
   `compose_scene` draws its mobs through.
 - `Drops`, `Damage`: a map's drops and damage numbers, which `compose_scene`
   draws over mobs when given them (`occluders`), laid out as `Overlay`s.
+- `Interface`: the client's UI (status bar, minimap, quick slots, chat), which
+  `compose_scene` draws over everything when given it (`interface`), laid out
+  for a client size and scaled to the scene's.
 - `scene_camera`: a scene's camera, following a character standing where the
   map's mobs can (`spots`); `draw_camera`, one drawn anywhere in the map's VR
   bounds, for a map with no spot.
@@ -34,10 +37,10 @@ Players (`players`), not yet drawn in scenes:
   (`PLAYER_ACTIONS`) its weapon type allows (`WEAPON_TYPES`).
 - `coverage`: random outfits composed in every pose, failures by item.
 
-Players and the UI aren't drawn in scenes.
+Players aren't drawn in scenes.
 """
 
-from . import occluders
+from . import interface, occluders
 from .compose import (
     ACTIONS,
     FILL,
@@ -58,6 +61,7 @@ from .compose import (
     scene_camera,
     spots,
 )
+from .interface import Interface
 from .occluders import Damage, Drops, Overlay
 from .players import (
     PLAYER_ACTIONS,
@@ -89,6 +93,7 @@ __all__ = [
     "Coverage",
     "Damage",
     "Drops",
+    "Interface",
     "Label",
     "Look",
     "MissingFrame",
@@ -107,6 +112,7 @@ __all__ = [
     "coverage",
     "draw_camera",
     "draw_mobs",
+    "interface",
     "map_classes",
     "occluders",
     "scene_camera",
