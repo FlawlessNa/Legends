@@ -24,7 +24,10 @@ The public API (`compose`):
   another scene.
 - `SceneError`: two species of a map share a class name.
 
-Players (`players`), not yet drawn in scenes:
+Characters (`characters`): `Players` and `Own`, which `compose_scene` draws
+when given them, labelled `CHARACTER` and `MY_CHARACTER`.
+
+Players (`players`):
 
 - `Wardrobe(cat).compose(outfit, action, frame, name=..., tag=...)`: one
   character from `Character.wz`, its parts anchored by their `map` points,
@@ -34,10 +37,11 @@ Players (`players`), not yet drawn in scenes:
   (`PLAYER_ACTIONS`) its weapon type allows (`WEAPON_TYPES`).
 - `coverage`: random outfits composed in every pose, failures by item.
 
-Players and the UI aren't drawn in scenes.
+The UI isn't drawn in scenes.
 """
 
 from . import occluders
+from .characters import CHARACTER, MY_CHARACTER, Own, Players
 from .compose import (
     ACTIONS,
     FILL,
@@ -77,8 +81,10 @@ from .players import (
 
 __all__ = [
     "ACTIONS",
+    "CHARACTER",
     "FILL",
     "FLY_LIFT",
+    "MY_CHARACTER",
     "PLAYER_ACTIONS",
     "SCENES_VERSION",
     "SKINS",
@@ -94,9 +100,11 @@ __all__ = [
     "MissingFrame",
     "Outfit",
     "Overlay",
+    "Own",
     "PartError",
     "Placement",
     "Player",
+    "Players",
     "Scene",
     "SceneError",
     "Spot",

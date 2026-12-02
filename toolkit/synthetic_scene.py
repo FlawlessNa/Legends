@@ -15,7 +15,11 @@ import numpy as np
 
 from game_data.catalogue import Catalogue
 from game_data.scenes import compose_scene
-from ml_training.synthetic.command import compose_settings, map_config
+from ml_training.synthetic.command import (
+    compose_settings,
+    map_config,
+    my_character,
+)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -28,6 +32,7 @@ if __name__ == "__main__":
 
     with Catalogue.latest() as cat:
         settings = compose_settings(*map_config(cat.map(args.map).id))
+        settings["own"] = my_character()
         if args.no_occluders:
             settings |= {"drops": None, "damage": None}
         scene = compose_scene(
