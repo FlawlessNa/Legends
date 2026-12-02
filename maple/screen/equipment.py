@@ -4,8 +4,11 @@ The equipment window, and the weapon it shows (#636).
 **The window** is found by its background, `UI/Equipment.img/equip/backgrnd`
 (169 x 222), drawn at 1:1. The window shows the character, and the items over
 its slots, so most of the background is never exact on a live frame. Only its
-border is searched for (`_BORDER` px in from every edge): nothing but a cursor
-or a tooltip is drawn over it.
+border is searched for (`_BORDER` px in from every edge), less every slot's
+32 x 32 square: what a slot shows may cover the border. A two-handed weapon
+draws `canvas:disabled0` over the shield slot, `(134, 89)`, whose square
+reaches 2 px into the right border. Beyond those, only a cursor or a tooltip
+is drawn over it.
 
 **The weapon.** The weapon slot is `UI/Equipment.img/equip/slots/weapon`, a
 `(101, 89)` vector from the window's origin, 32 x 32. Its pixels are compared
@@ -41,7 +44,8 @@ from .sprites import FRAME_CHECK, Declaration, Profile, load_reader_sprites
 
 _WINDOW = "UI/Equipment.img/equip"
 BACKGROUND = f"{_WINDOW}/backgrnd"
-WEAPON_SLOT = f"{_WINDOW}/slots/weapon"
+SLOTS = f"{_WINDOW}/slots"
+WEAPON_SLOT = f"{SLOTS}/weapon"
 
 EQUIPMENT = Declaration("equipment", canvases=(BACKGROUND,), vectors=(WEAPON_SLOT,))
 """The sprites the equipment reader needs from the store. The weapons' icons are
@@ -79,6 +83,8 @@ class EquipmentReader:
     :param background: The window's background canvas.
     :param slot: The weapon slot's `(x, y)` from the window's origin.
     :param icons: Each candidate weapon, with its icon.
+    :param slots: Every slot's `(x, y)` from the window's origin. Their
+        squares are left out of the border that finds the window.
     """
 
     def __init__(
@@ -87,6 +93,7 @@ class EquipmentReader:
         background: Sprite,
         slot: tuple[int, int],
         icons: Iterable[tuple[WeaponData, Sprite]],
+        slots: Iterable[tuple[int, int]] = (),
     ) -> None:
         self._frame_check = frame_check
         self._slot = slot
@@ -99,6 +106,8 @@ class EquipmentReader:
             | (cols < _BORDER)
             | (cols >= width - _BORDER)
         )
+        for x, y in {slot, *slots}:
+            edge[y : y + SLOT_SIZE, x : x + SLOT_SIZE] = False
         rgba[:, :, 3] = np.where(edge & (rgba[:, :, 3] == 255), 255, 0)
         self._border = rgba
         built = [self._icon(w, s) for w, s in icons]
@@ -211,6 +220,7 @@ def equipment_reader(
         try:
             background = store.canvas(BACKGROUND)
             slot = store.vector(WEAPON_SLOT)
+            slots = [store.vector(f"{SLOTS}/{name}") for name in store.children(SLOTS)]
         except SpriteNotFound as error:
             raise StartupRefused(
                 f"the equipment reader needs a sprite build {build} doesn't "
@@ -232,7 +242,7 @@ def equipment_reader(
             f"the game data store {root} holds no weapon icons: run "
             "`python -m game_data extract`"
         )
-    return EquipmentReader(frame_check, background, slot, icons)
+    return EquipmentReader(frame_check, background, slot, icons, slots)
 
 
 __all__ = [
