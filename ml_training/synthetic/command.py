@@ -52,6 +52,7 @@ from game_data.scenes import (
     WANDER,
     Damage,
     Drops,
+    Interface,
     Outfit,
     Own,
     Players,
@@ -86,6 +87,7 @@ SETTINGS: Final = (
     "drops",
     "damage",
     "players",
+    "interface",
 )
 """The keys of a map's `configs/synthetic` file and of a recipe's `compose_scene`."""
 
@@ -253,7 +255,8 @@ def map_config(map_id: int) -> tuple[dict[str, Any], str]:
 def compose_settings(given: Mapping[str, Any], source: str) -> dict[str, Any]:
     """
     `compose_scene`'s keyword arguments from JSON settings, a key left out
-    taking its default, and `drops` or `damage` left out drawing none.
+    taking its default, and `drops`, `damage` or `interface` left out drawing
+    none.
 
     :raises SynthError: A key is unknown or a value is invalid, naming
         `source`.
@@ -265,6 +268,7 @@ def compose_settings(given: Mapping[str, Any], source: str) -> dict[str, Any]:
         )
     drops, damage = given.get("drops"), given.get("damage")
     players = given.get("players")
+    interface = given.get("interface")
     try:
         fill = tuple(float(share) for share in given.get("fill", FILL))
         if len(fill) != 2 or not 0 <= fill[0] <= fill[1] <= 1:
@@ -283,6 +287,7 @@ def compose_settings(given: Mapping[str, Any], source: str) -> dict[str, Any]:
             "drops": None if drops is None else _drops(drops),
             "damage": None if damage is None else _damage(damage),
             "players": None if players is None else _players(players),
+            "interface": None if interface is None else _interface(interface),
         }
     except (TypeError, ValueError) as error:
         raise SynthError(f"{source}: {error}") from error
@@ -373,6 +378,14 @@ def _damage(given: Mapping[str, Any]) -> Damage:
     return Damage(**values)
 
 
+def _interface(given: Mapping[str, Any]) -> Interface:
+    values = dict(given)
+    for key in ("elements", "client", "chat_lines"):
+        if key in values:
+            values[key] = tuple(values[key])
+    return Interface(**values)
+
+
 def settings_json(compose: Mapping[str, Any]) -> dict[str, Any]:
     """`compose_settings`' arguments as the JSON a recipe holds."""
     found: dict[str, Any] = {}
@@ -408,6 +421,12 @@ def settings_json(compose: Mapping[str, Any]) -> dict[str, Any]:
                 "tag": value.tag,
                 "share": value.share,
                 "name": "set",
+            }
+        elif isinstance(value, Interface):
+            found[key] = {
+                "elements": list(value.elements),
+                "client": list(value.client),
+                "chat_lines": list(value.chat_lines),
             }
         elif isinstance(value, tuple):
             found[key] = list(value)

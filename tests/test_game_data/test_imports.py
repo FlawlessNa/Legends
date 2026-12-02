@@ -6,7 +6,9 @@ so `game_data` imports neither `maple` nor `botting`, nor `torch` or
 `ultralytics`. `cv2` is allowed only in `render/`, and `scenes/`, which
 draws through it. The layers import only the layers to their left:
 
-    archive/ <- extraction/ <- catalogue/ <- report/, render/ <- scenes/
+    archive/ <- extraction/ <- catalogue/ <- sprites/, report/, render/ <- scenes/
+
+`scenes/` builds on `render/` and `sprites/` (for the UI).
 
 Nothing in `game_data` imports `ml_training`, which builds on `scenes/`.
 
@@ -34,7 +36,8 @@ LAYERS = [
 ]
 
 # What each layer may import from the others. `report/` and `render/` both sit
-# on the catalogue, and not on each other.
+# on the catalogue, and not on each other. `scenes/` reads `sprites/` for the
+# client's UI, which the catalogue doesn't hold.
 ALLOWED = {
     "archive": set[str](),
     "extraction": {"archive"},
@@ -42,7 +45,7 @@ ALLOWED = {
     "sprites": {"archive", "extraction", "catalogue"},
     "report": {"archive", "extraction", "catalogue"},
     "render": {"archive", "extraction", "catalogue"},
-    "scenes": {"archive", "extraction", "catalogue", "render"},
+    "scenes": {"archive", "extraction", "catalogue", "sprites", "render"},
 }
 
 # Above `game_data`, none of which a layer may import.

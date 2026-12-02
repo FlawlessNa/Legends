@@ -178,6 +178,10 @@ def test_each_image_tree_is_parsed_once_per_instance(
     assert loads.call_count == 3
 
 
+def test_a_string_is_read_by_its_path(sprites: Sprites) -> None:
+    assert sprites.text("UI/StatusBar.img/text") == "hello"
+
+
 @pytest.mark.parametrize(
     ("call", "path", "reason"),
     [
@@ -195,6 +199,8 @@ def test_each_image_tree_is_parsed_once_per_instance(
         ("children", "UI/StatusBar.img/text", "no children"),
         ("children", "UI/Nope.img", "no image UI/Nope.img"),
         ("raw_data", "UI/StatusBar.img/text", "not a raw_data"),
+        ("text", "UI/StatusBar.img/canvas:gaugeLabel", "not a string"),
+        ("text", "UI/StatusBar.img/nope", "no node at 'nope'"),
         ("raw_data", "UI/Font/Nope.img/FONT_DATA", "no image UI/Font/Nope.img"),
     ],
 )

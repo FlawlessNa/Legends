@@ -150,6 +150,18 @@ class Sprites:
         except CatalogueError as error:
             raise SpriteNotFound(f"{path}: {error}") from error
 
+    def text(self, path: str) -> str:
+        """
+        The string at `path`, such as a map's `info/mapMark`.
+
+        :raises SpriteNotFound: The path names no string.
+        """
+        node = self._node(path)
+        try:
+            return node.str_value()
+        except CatalogueError as error:
+            raise SpriteNotFound(f"{path}: {error}") from error
+
     def children(self, path: str) -> list[str]:
         """
         The names of the node's children, in the client's order. A canvas's

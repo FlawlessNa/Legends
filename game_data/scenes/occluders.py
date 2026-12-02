@@ -127,11 +127,18 @@ class Damage:
 
 @dataclass(frozen=True, slots=True)
 class Overlay:
-    """RGBA `pixels` to draw over the view, their top left at `(left, top)`."""
+    """
+    RGBA `pixels` to draw over the view, their top left at `(left, top)`.
+
+    :ivar cover: The least alpha of a pixel that hides a mob under it: `1`,
+        any pixel drawn at all, for drops and digits; more for an occluder
+        partly see-through, such as the chat's backdrop.
+    """
 
     pixels: Pixels
     left: int
     top: int
+    cover: int = 1
 
 
 @dataclass(frozen=True, slots=True)

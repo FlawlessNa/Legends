@@ -12,6 +12,7 @@ the proof-of-concept trackers.
 - `toolkit/graph_build_blocking.py`: Measure how long the decision loop is blocked while a foothold graph builds (#430).
 - `toolkit/harvest_glyphs.py`: Cut font-drawn glyphs out of the frame set into `data/glyphs/` (spec R4, #313).
 - `toolkit/hsv_filtering.py`: Tune HSV and BGR colour filters live on the client's pixels.
+- `toolkit/interface_check.py`: Check the synthetic interface against a frame set's real UI, numerically.
 - `toolkit/inspect_dataset.py`: Dataset annotation viewer: browse training images with their YOLO boxes.
 - `toolkit/live_detector.py`: Live object detection viewer: run a YOLO model on the client's window.
 - `toolkit/movement_attempts.py`: Count how many Attempts each Precision movement took, from a Session's telemetry.

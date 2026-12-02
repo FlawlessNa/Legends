@@ -12,7 +12,7 @@ from pytest_mock import MockerFixture
 
 from game_data.catalogue import build_catalogue
 from game_data.extraction import extract
-from game_data.scenes import SCENES_VERSION, Damage, Drops, Scene
+from game_data.scenes import SCENES_VERSION, Damage, Drops, Interface, Scene
 from ml_training.__main__ import main
 from ml_training.synthetic import SynthError, synth
 from ml_training.synthetic import command as module
@@ -196,6 +196,7 @@ def test_scenes_draw_the_maps_config_file(
         "damage": Damage((1, 2), (5, 50), ("NoRed0",)),
         "players": None,
         "own": None,
+        "interface": None,
     }
     assert [call.kwargs for call in spy.call_args_list] == [expected] * 3
     recipe = json.loads((folder / "recipe.json").read_text(encoding="utf-8"))
@@ -210,6 +211,35 @@ def test_scenes_draw_the_maps_config_file(
         "values": [5, 50],
         "sets": ["NoRed0"],
     }
+
+
+def test_the_maps_file_turns_the_interface_on_and_the_recipe_records_it(
+    store: Path, data: Path, mocker: MockerFixture
+) -> None:
+    interface = {
+        "elements": ["status_bar", "chat"],
+        "client": [800, 400],
+        "chat_lines": [1, 2],
+    }
+    write_config(data, FIELD_CONFIG | {"client": [200, 100], "interface": interface})
+    spy = mocker.spy(module, "compose_scene")
+
+    folder = synth(FIELD, count=2, seed=1, root=store, trainer=Trainer())
+
+    assert spy.call_args_list[0].kwargs["interface"] == Interface(
+        ("status_bar", "chat"), (800, 400), (1, 2)
+    )
+    recipe = json.loads((folder / "recipe.json").read_text(encoding="utf-8"))
+    assert recipe["compose_scene"]["interface"] == interface
+
+
+def test_an_invalid_interface_names_the_file(store: Path, data: Path) -> None:
+    path = write_config(data, FIELD_CONFIG | {"interface": {"elements": ["hp"]}})
+
+    with pytest.raises(SynthError, match="no interface element 'hp'") as raised:
+        synth(FIELD, count=1, seed=1, root=store, trainer=Trainer())
+
+    assert str(path) in str(raised.value)
 
 
 def test_a_recipe_brings_its_own_settings_over_the_maps_file(
@@ -265,6 +295,7 @@ def test_a_map_with_no_file_has_no_drops_nor_damage_with_a_warning(
     kwargs = spy.call_args_list[0].kwargs
     assert kwargs["drops"] is None
     assert kwargs["damage"] is None
+    assert kwargs["interface"] is None
     assert kwargs["fill"] == (0.3, 1.0)
     assert f"{FIELD}.json" in capsys.readouterr().err
 
