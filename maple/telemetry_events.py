@@ -164,6 +164,10 @@ STATE_SNAPSHOT: Final = "state.snapshot"
 #: ``current_position``, ``UNSURE`` ones included, so an analyzer can count
 #: reads per source and time how long the position stayed unsure.
 POSITION_READ: Final = "position.read"
+#: Our character's box on screen was read (``ON_SCREEN_POSITION``): one record
+#: per read, saying which path found it, so an analyzer can count how often
+#: the position fusion's box was served and how often the detection model's.
+POSITION_ON_SCREEN: Final = "position.on_screen"
 
 
 class MapCheckPayload(TypedDict):
@@ -503,10 +507,11 @@ class PositionReadPayload(TypedDict):
     ``source`` is ``fused`` or ``coarse``, None unless read. ``found`` counts the
     characters found on screen, ``near`` those within the window around the
     minimap's position;
-    ``by_tag`` says the finder could tell ours apart by its name tag, so only a
-    character marked ours could be chosen; ``own_elsewhere`` that a character
-    marked ours was found outside the window. ``detail`` is why,
-    as the Reading says it.
+    ``by_tag`` says the finder could tell ours apart by its name tag (or, on a
+    map whose model has ``MyCharacter``, by that class: #680, and ``detail``
+    says which chose it), so only a character marked ours could be chosen;
+    ``own_elsewhere`` that a character marked ours was found outside the
+    window. ``detail`` is why, as the Reading says it.
     """
 
     status: str
@@ -521,6 +526,26 @@ class PositionReadPayload(TypedDict):
     near: int
     by_tag: bool
     own_elsewhere: bool
+    detail: str
+
+
+class PositionOnScreenPayload(TypedDict):
+    """
+    ``position.on_screen``: our character's box on the client, in client px,
+    and which path found it (`OnScreenPositionProvider`, #680).
+
+    ``source`` is ``fused`` when the box is the one the position fusion chose
+    on a `fused` read, ``detection`` when the detection model's fallback
+    (`Character.get_onscreen_position`) found it, None when neither did, and
+    the box's fields are None. ``detail`` is why the fusion's box wasn't
+    served: the position read's detail, empty when it was.
+    """
+
+    source: str | None
+    x1: int | None
+    y1: int | None
+    x2: int | None
+    y2: int | None
     detail: str
 
 

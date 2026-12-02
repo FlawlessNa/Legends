@@ -1,9 +1,11 @@
 """
 Picking the bot's own character among several `Character` detections.
 
-The model also fires on other players. The kept box is the one whose name tag
-reads as the IGN; when no tag reads (it is hidden), the one closest to the box
-kept last; otherwise the most confident.
+The model also fires on other players. A `MyCharacter` box (a model trained
+on our character's outfit and name, #680) is ours outright: when there is one,
+the others are not looked at. Among several, the kept box is the one whose
+name tag reads as the IGN; when no tag reads (it is hidden), the one closest
+to the box kept last; otherwise the most confident.
 
 A tag is read with the `name-tag` glyphs (`NameTagReader`,
 `maple.screen.name_tag`), never OCR (#457). A picker given no reader reads no
@@ -43,8 +45,15 @@ Box4 = tuple[int, int, int, int]  # x1, y1, x2, y2
 
 @dataclass(frozen=True)
 class Candidate:
+    """
+    A character box the model found.
+
+    :ivar own: A `MyCharacter` box: ours, by the model.
+    """
+
     box: Box4
     confidence: float
+    own: bool = False
 
 
 class TagReader(Protocol):
@@ -112,7 +121,9 @@ class OwnCharacterPicker:
         self._last_at = 0.0
 
     def pick(self, image: np.ndarray, candidates: Sequence[Candidate]) -> Box4 | None:
-        """The candidate that is the bot's own character; None when there is none."""
+        """The candidate that is the bot's own character; None when there is
+        none. Only the `own` ones are looked at, when there are any."""
+        candidates = [c for c in candidates if c.own] or candidates
         if not candidates:
             return None
         if len(candidates) == 1:

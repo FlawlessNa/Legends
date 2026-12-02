@@ -216,6 +216,10 @@ class MapleBot(Bot, ABC):
         map_id, reader_sprites = self._check_map_at_start(reader_sprites)
         if self.map_auto and self._detects_mobs():
             self.mobs = self._map_mobs(map_id)
+        # Before the map's position fusion: its character finder asks the
+        # character's model whether it has `MyCharacter`.
+        InGameDetectionVisuals.register_models(self.models_path)
+        InGameDetectionVisuals.register_cache_id(data.handle)
         screen: dict[str, object] = {}
         world: dict[str, object] = {}
         if reader_sprites.build is not None:
@@ -237,8 +241,6 @@ class MapleBot(Bot, ABC):
                 screen["chat"] = ChatReader(reader_sprites, frame_check, ign=self.ign)
         providers.add(ScreenReadersProvider, sprites=reader_sprites, **screen)
         providers.add(MapProvider, map_id=map_id, **world)
-        InGameDetectionVisuals.register_models(self.models_path)
-        InGameDetectionVisuals.register_cache_id(data.handle)
         providers.add(
             CharacterProvider,
             character_class=self.character_class,
@@ -270,8 +272,10 @@ class MapleBot(Bot, ABC):
         `WorldMap` from the game data store the readers' sprites came from,
         `game_physics`, the store's `Physics.img` values Movement Plans derive
         their physics from, and `position_fusion`, the reader of the position on
-        it, unless the map has no minimap. Nothing is drawn or indexed here: the
-        static render is, on the first position read.
+        it, unless the map has no minimap, with the character's finder
+        (`Character.character_finder`: our name tag, behind the model's
+        `MyCharacter` class when it has one). Nothing is drawn or indexed
+        here: the static render is, on the first position read.
 
         :raises LookupError: The store's catalogue has no map `map_id`.
         """
@@ -283,7 +287,11 @@ class MapleBot(Bot, ABC):
         if world_map.minimap is None:
             logger.warning("Map %d has no minimap: no position is read.", map_id)
             return world
-        world["position_fusion"] = PositionFusion.for_map(world_map, frame_check)
+        assert self.data is not None
+        finder = self.character_class.character_finder(self.data.handle)
+        world["position_fusion"] = PositionFusion.for_map(
+            world_map, frame_check, finder
+        )
         return world
 
     def _check_map_at_start(self, sprites: ReaderSprites) -> tuple[int, ReaderSprites]:

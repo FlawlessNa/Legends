@@ -99,6 +99,23 @@ def test_one_candidate_reads_nothing() -> None:
     assert reader.reads == 0
 
 
+def test_a_my_character_box_is_ours_outright() -> None:
+    """#680: a `MyCharacter` box is ours, whatever the others' tags read or
+    how confident they are; no tag is read."""
+    picker, image, reader, _ = make({A[0]: "Hero"})
+    assert picker.pick(image, [Candidate(A, 0.9), Candidate(B, 0.5, own=True)]) == B
+    assert reader.reads == 0
+
+
+def test_among_several_my_character_boxes_the_picker_picks_as_ever() -> None:
+    """Several `MyCharacter` boxes: ours among them by its tag, as among
+    `Character` boxes; a more confident `Character` box isn't looked at."""
+    picker, image, _, _ = make({A[0]: "Hero"})
+    far = (500, 300, 540, 360)
+    candidates = [Candidate(A, 0.6, own=True), Candidate(B, 0.9, own=True)]
+    assert picker.pick(image, [*candidates, Candidate(far, 0.99)]) == A
+
+
 def test_no_candidate_is_none() -> None:
     picker, image, _, _ = make()
     assert picker.pick(image, []) is None

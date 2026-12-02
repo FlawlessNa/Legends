@@ -18,8 +18,9 @@ The ones within `WINDOW` of the minimap's feet position, in x and in y, are
 kept, and ours is chosen among them:
 
 - Once the finder can tell ours apart (`CharacterFinder.learn_own` says so,
-  as `NameTagFinder` can once it has learned our name tag), ours is the one
-  it marks ours (`CharacterSighting.own`). Kept sightings it doesn't mark are
+  as `NameTagFinder` can once it has learned our name tag, and a model with a
+  `MyCharacter` class can from the start, #680), ours is the one it marks
+  ours (`CharacterSighting.own`). Kept sightings it doesn't mark are
   someone else's, or not characters at all: on frame set v3 the name tag
   finder also reads a white sword, a pet's name tag and a chat balloon, each
   next to our character while our own tag is hidden.
@@ -43,7 +44,12 @@ found outside the window is only reported (`Fusion.own_elsewhere`).
 `AGREE_CELLS` canvas pixel of where the minimap reads it, on each axis: only
 then is it the position, `fused`. When it doesn't, the reads disagree, and
 the character is not taken for ours: a wrong character never gives a fused
-position.
+position. A `MyCharacter` box is cross-checked like any sighting marked ours.
+
+**Our box on screen.** A fused read keeps the chosen sighting's box, in
+client px (`Fusion.box`): what `ON_SCREEN_POSITION` serves, the box skills'
+reach is sized around (#680). It is the model's box for a `MyCharacter`
+sighting, and our name tag's text for a tag's, just under the feet.
 
 **The fallback.** When the play area doesn't place our character, the
 minimap's feet position is the position, `coarse` (#529): the camera or the
@@ -80,7 +86,13 @@ from maple.screen.locator import FrameCheck
 from maple.screen.minimap import FEET_ROWS, MinimapView
 
 from .camera import Camera, CameraReader
-from .characters import Box, CharacterFinder, CharacterSighting, NameTagFinder
+from .characters import (
+    OWN_CHARACTER_CLASS,
+    Box,
+    CharacterFinder,
+    CharacterSighting,
+    NameTagFinder,
+)
 
 WINDOW: Final = 32
 """Virtual px a character's feet may be from the minimap's feet position, in x
@@ -133,6 +145,8 @@ class Fusion:
         sighting it marks ours could be chosen.
     :ivar own_elsewhere: Whether a character the finder marks ours was found
         outside the window: our tag off our character, or the minimap wrong.
+    :ivar box: The chosen character's box, in client px
+        (`CharacterSighting.box`); `None` unless the position is `fused`.
     """
 
     position: Reading[VirtualPosition]
@@ -142,6 +156,7 @@ class Fusion:
     near: int = 0
     by_tag: bool = False
     own_elsewhere: bool = False
+    box: Box | None = None
 
 
 def feet_of_marker(
@@ -210,6 +225,7 @@ class PositionFusion:
         self._make_front_art = front_art
         self._last_camera: Camera | None = None
         self._read_camera: Camera | None = None
+        self._last: Fusion | None = None
 
     @property
     def camera(self) -> Camera | None:
@@ -221,13 +237,24 @@ class PositionFusion:
         """
         return self._read_camera
 
+    @property
+    def last(self) -> Fusion | None:
+        """
+        The last read, as `read` returned it: what `ON_SCREEN_POSITION` takes
+        our box from (`Fusion.box`). `None` before the first read.
+        """
+        return self._last
+
     @classmethod
     def for_map(
-        cls, world_map: WorldMap, frame_check: FrameCheck | None = None
+        cls,
+        world_map: WorldMap,
+        frame_check: FrameCheck | None = None,
+        finder: CharacterFinder | None = None,
     ) -> PositionFusion:
         """
         The bot's: the map's `CameraReader`, given the bot's `FrameCheck`, and
-        a `NameTagFinder`.
+        `finder`, a `NameTagFinder` when none is given.
 
         :raises ValueError: The map has no minimap.
         """
@@ -236,7 +263,7 @@ class PositionFusion:
         return cls(
             world_map.minimap,
             lambda: CameraReader(world_map, frame_check=frame_check),
-            NameTagFinder(),
+            NameTagFinder() if finder is None else finder,
             world_map=world_map,
             front_art=front_art_of(world_map),
         )
@@ -276,10 +303,14 @@ class PositionFusion:
 
     def read(self, frame: Frame, minimap: Reading[MinimapView]) -> Fusion:
         """
-        The position on `frame`.
+        The position on `frame`, kept as `last`.
 
         :param minimap: The minimap read on the same frame.
         """
+        self._last = self._read(frame, minimap)
+        return self._last
+
+    def _read(self, frame: Frame, minimap: Reading[MinimapView]) -> Fusion:
         at = frame.captured_at
         self._read_camera = None
         if minimap.value is None:
@@ -309,14 +340,12 @@ class PositionFusion:
         found = self._finder.find(frame)
         if found.value is None:
             return coarse(f"characters {found.status.value}: {found.detail}")
-        placed = [
-            (cam.to_virtual(s.feet, frame.client_size), s.own) for s in found.value
-        ]
+        placed = [(cam.to_virtual(s.feet, frame.client_size), s) for s in found.value]
         hidden = None
-        if knows_ours and not any(own for _, own in placed):
+        if knows_ours and not any(s.own for _, s in placed):
             hidden = self._hidden(frame, near, (mx, my), cam)
             if hidden is not None:
-                placed.append((cam.to_virtual(hidden.feet, frame.client_size), True))
+                placed.append((cam.to_virtual(hidden.feet, frame.client_size), hidden))
         inside = [
             abs(p[0] - mx) <= WINDOW and abs(p[1] - my) <= WINDOW for p, _ in placed
         ]
@@ -326,14 +355,12 @@ class PositionFusion:
             sightings=tuple(p for p, _ in placed),
             near=len(near),
             own_elsewhere=any(
-                own and not ok for (_, own), ok in zip(placed, inside, strict=True)
+                s.own and not ok for (_, s), ok in zip(placed, inside, strict=True)
             ),
             by_tag=knows_ours,
         )
         where = f"within {WINDOW} px of the minimap's, of {len(placed)} found"
-        candidates = (
-            [p for p, own in near if own] if knows_ours else [p for p, _ in near]
-        )
+        candidates = [(p, s) for p, s in near if s.own] if knows_ours else near
         if not candidates:
             whose = "with our tag " if knows_ours else ""
             return coarse(f"no character {whose}{where}")
@@ -341,7 +368,7 @@ class PositionFusion:
             return coarse(
                 f"{len(candidates)} characters {where}, and no telling which is ours"
             )
-        chosen = candidates[0]
+        chosen, sighting = candidates[0]
         canvas = self._transform.to_canvas(chosen)
         off = (math.floor(canvas[0]) - cell[0], math.floor(canvas[1]) - cell[1])
         if max(abs(off[0]), abs(off[1])) > AGREE_CELLS:
@@ -351,10 +378,17 @@ class PositionFusion:
             )
             return coarse(why)
         position = VirtualPosition(chosen[0], chosen[1], PositionSource.FUSED)
-        detail = "ours by its tag" if knows_ours else "the one character there"
+        if not knows_ours:
+            detail = "the one character there"
+        elif sighting.source == "yolo":
+            detail = f"ours by the model's {OWN_CHARACTER_CLASS} class"
+        else:
+            detail = "ours by its tag"
         if hidden is not None:
             detail += ", part of it behind the map's art"
-        return replace(seen, position=Reading.read(position, at, detail))
+        return replace(
+            seen, position=Reading.read(position, at, detail), box=sighting.box
+        )
 
 
 def front_art_of(world_map: WorldMap) -> Callable[[], FrontArt] | None:

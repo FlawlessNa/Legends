@@ -10,8 +10,15 @@ decision N3): a `CharacterFinder` interface, with two implementations.
   read. Where the map's art drawn in front of our character hides part of our
   tag, it finds ours on what is seen, when asked where to look and what is
   hidden (`find_own_hidden`, #517).
-- `YoloCharacterFinder` wraps a YOLO detection model's `Character` boxes. Its
-  weights are trained elsewhere, and nothing here waits on them.
+- `YoloCharacterFinder` wraps a YOLO detection model's `Character` and
+  `MyCharacter` boxes. A `MyCharacter` box is ours (a model trained on our
+  character's outfit and name, #678), so a model with that class tells ours
+  apart from the first frame. Its weights are trained elsewhere, and nothing
+  here waits on them.
+
+`OwnFirstFinder` puts two finders together: the first one's read when it marks
+ours, else the second's. The bot puts a model with `MyCharacter` first and
+`NameTagFinder` behind it.
 
 Feet are in **client px**, as captured: scaling them to the play area's render
 size and adding the camera is `PositionFusion`'s job (#392).
@@ -60,9 +67,10 @@ class CharacterSighting:
     :ivar confidence: The source's own score, 0 to 1: the share of dark pixels
         around a tag's text, the match score of our learned tag, or YOLO's
         confidence. Scores of different sources don't compare.
-    :ivar own: True for the one sighting the finder knows is our character
-        (`NameTagFinder`, once it has learned our tag). False says only that
-        the finder can't tell, not that it is someone else.
+    :ivar own: True for a sighting the finder knows is our character
+        (`NameTagFinder`, once it has learned our tag; a YOLO `MyCharacter`
+        box). False says only that the finder can't tell, not that it is
+        someone else.
     :ivar box: What the feet were taken from: the tag's text, or YOLO's box. A
         tag cut by the client's edge has the box it would have uncut.
     """
@@ -536,6 +544,10 @@ def _correlate(
 CHARACTER_CLASS = "Character"
 """The detection model's class for a character."""
 
+OWN_CHARACTER_CLASS = "MyCharacter"
+"""The detection model's class for our character: its exact outfit and name
+(#678). A model without it can't tell ours apart."""
+
 YOLO_THRESHOLD = 0.65
 """The confidence a box needs (`InGameDetectionVisuals.DEFAULT_THRESHOLD`)."""
 
@@ -552,6 +564,11 @@ class DetectionResult(Protocol):
 class DetectionModel(Protocol):
     """The part of an `ultralytics.YOLO` model this calls."""
 
+    @property
+    def names(self) -> Mapping[int, str]:
+        """The model's classes, by index."""
+        ...
+
     def __call__(
         self, source: NDArray[np.uint8], *, conf: float, verbose: bool, iou: float
     ) -> Iterable[DetectionResult]: ...
@@ -559,9 +576,11 @@ class DetectionModel(Protocol):
 
 class YoloCharacterFinder:
     """
-    Characters by a YOLO model's `Character` boxes, the model called as
-    `InGameDetectionVisuals.run_detection_model` calls it. The feet are a box's
-    bottom centre. It can't tell ours apart: every sighting has `own` False.
+    Characters by a YOLO model's `Character` and `MyCharacter` boxes, the
+    model called as `InGameDetectionVisuals.run_detection_model` calls it.
+    The feet are a box's bottom centre. A `MyCharacter` box is ours (`own`);
+    a model without that class can't tell ours apart, and every sighting has
+    `own` False.
     """
 
     def __init__(
@@ -569,6 +588,7 @@ class YoloCharacterFinder:
     ) -> None:
         self._model = model
         self._threshold = threshold
+        self._knows_own = OWN_CHARACTER_CLASS in model.names.values()
 
     @classmethod
     def from_weights(
@@ -591,7 +611,7 @@ class YoloCharacterFinder:
             return Reading.unsure(at, f"{len(results)} detection results for one frame")
         sightings: list[CharacterSighting] = []
         for found in results[0].summary():
-            if found["name"] != CHARACTER_CLASS:
+            if found["name"] not in (CHARACTER_CLASS, OWN_CHARACTER_CLASS):
                 continue
             box = found["box"]
             x0, y0, x1, y1 = (float(box[k]) for k in ("x1", "y1", "x2", "y2"))
@@ -600,15 +620,57 @@ class YoloCharacterFinder:
                     ((x0 + x1) / 2, y1),
                     "yolo",
                     float(found["confidence"]),
+                    own=found["name"] == OWN_CHARACTER_CLASS,
                     box=(round(x0), round(y0), round(x1), round(y1)),
                 )
             )
         return Reading.read(sightings, at)
 
     def learn_own(self, frame: Frame, near: tuple[float, float]) -> bool:
-        return False
+        """Nothing to learn: True when the model has `MyCharacter`."""
+        return self._knows_own
 
     def find_own_hidden(
         self, frame: Frame, near: tuple[float, float], covered: Covered
     ) -> CharacterSighting | None:
         return None
+
+
+# ------------------------------------------------------------------- own first
+
+
+class OwnFirstFinder:
+    """
+    Two finders, one in front of the other: the first's read when it marks a
+    character ours, else the one behind's. Both learn wherever the minimap
+    puts our character, and ours can be told apart once either can.
+
+    The bot's, on a map whose model has `MyCharacter`: that model first,
+    `NameTagFinder` behind (#680). The model knows ours from the first frame,
+    by its outfit and name; our name tag still finds ours where the model
+    doesn't, and only the tag finder looks for ours behind the map's art
+    (`find_own_hidden`, #517). Only one finder's sightings are ever given, so
+    a character both see is never counted twice.
+    """
+
+    def __init__(self, first: CharacterFinder, behind: CharacterFinder) -> None:
+        self._first = first
+        self._behind = behind
+
+    def find(self, frame: Frame) -> Reading[list[CharacterSighting]]:
+        found = self._first.find(frame)
+        if found.value is not None and any(s.own for s in found.value):
+            return found
+        return self._behind.find(frame)
+
+    def learn_own(self, frame: Frame, near: tuple[float, float]) -> bool:
+        first = self._first.learn_own(frame, near)
+        behind = self._behind.learn_own(frame, near)
+        return first or behind
+
+    def find_own_hidden(
+        self, frame: Frame, near: tuple[float, float], covered: Covered
+    ) -> CharacterSighting | None:
+        return self._first.find_own_hidden(
+            frame, near, covered
+        ) or self._behind.find_own_hidden(frame, near, covered)
