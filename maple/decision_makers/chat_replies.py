@@ -112,6 +112,7 @@ from .area_watch import AreaWatch
 from .consumables import MountFood, PetFood, SpeedPill
 from .ensure_mob_still_spawn import CheckMobsStillSpawn
 from .ensure_still_in_map import CheckStillInMap
+from .live_view import LiveView
 from .mobs_hitting import MobsHitting
 from .providers import CHAT_KEYS, CHAT_LINES, FRAME, HANDLE
 from .rebuffs import SoloRebuff
@@ -139,6 +140,7 @@ GM_STOPS: tuple[type[DecisionMaker], ...] = (
     StateSnapshot,
     TrialRunner,
     AreaWatch,
+    LiveView,
 )
 """What a GM's line pauses until `RESUME`: every DecisionMaker of the package but
 `ChatReplies`, which goes on reading the chat and answering. A Pause on a class

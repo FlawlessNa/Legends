@@ -356,6 +356,15 @@ class InGameDetectionVisuals(InGameBaseVisuals, ABC):
                     return parent._is_detectable_by_model(model)
         return False
 
+    @staticmethod
+    def last_plot(cache_id: int) -> np.ndarray | None:
+        """
+        The last detection result for `cache_id`, drawn over the image it was
+        run on (`Results.plot`); `None` before any. Runs no model.
+        """
+        result = InGameDetectionVisuals._prediction_cache.get(cache_id)
+        return None if result is None else result.plot()
+
     @classmethod
     def run_detection_model(
         cls,

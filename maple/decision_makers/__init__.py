@@ -4,6 +4,7 @@ from .chat_replies import ChatReplies
 from .consumables import MountFood, PetFood, SpeedPill
 from .ensure_mob_still_spawn import CheckMobsStillSpawn
 from .ensure_still_in_map import CheckStillInMap
+from .live_view import LiveView
 
 # InventoryManager is PARKED - see the module docstring in
 # inventory_manager.py. Not importable; do not re-enable this line without
@@ -23,6 +24,7 @@ __all__ = [
     "ChatReplies",
     "CheckMobsStillSpawn",
     "CheckStillInMap",
+    "LiveView",
     "MobsHitting",
     "MountFood",
     "PetFood",
