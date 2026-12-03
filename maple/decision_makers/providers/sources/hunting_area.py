@@ -13,13 +13,24 @@ that frame's scale (`Camera.scale`); nothing is cut at the chat. Once someone
 has settled (`AREA_PRESENCE`), a mob within `NEAR` of one of `others` is not
 counted.
 
-**What it picks**, each time it has to: for each stretch of `AREA_STRETCHES`,
-the spots on it nearest each counted mob; of those where an attack of `ATTACKS`
-fires, the one where the earliest attack does wins, then the one where that
-attack reaches the most mobs, then the nearest to the character. Otherwise it
-looks around: the middle of the cell seen least recently, the nearest on a tie.
-A cell is seen when its middle is inside the play area, in virtual px, on a
-refresh where the Camera is read.
+**What it picks**, each time it has to: for each stretch of `AREA_STRETCHES`
+and each counted mob, the spots on it nearest the mob itself and nearest where
+each attack of `ATTACKS`, facing either way, is centred on the mob (#701: a
+reach that starts 47 px in front of the feet never reaches a mob from right
+under it); of those where an attack fires, the one where the earliest attack
+does wins, then the one where that attack reaches the most mobs, then the
+nearest to the character.
+
+**Looking around**, when no attack fires anywhere: the middle of the free cell
+seen least recently; on a tie, the one on the stretch the character was on
+least recently, then the one it was in least recently (never first), then the
+nearest. A cell is seen when its middle is inside the play area, in virtual
+px, on a refresh where the Camera is read. The character is on a cell when its
+position is within the cell's x and within `ARRIVAL` of its height, on a
+refresh where it is sure. In an area small enough to be all on screen, every
+cell is seen at once and ties: the tie-break takes it to another stretch at
+every pick while there is one, so it goes around every stretch, not along its
+own (#701).
 
 **When it picks.** It keeps its destination until the character is within
 `ARRIVAL` of it, then looks and picks again; a spot where any attack still
@@ -29,10 +40,8 @@ fires is kept, and the character stands there, looking at most every
 
 **Standing is no walk** (#689). While the character stands within `ARRIVAL`
 of its destination, `DESTINATION` is where it stands (unless that is near a
-settled player), so no Path walks it the last few px: each such walk overshot, and the next walked back, so it
-tapped left and right for as long as it stood. Looking around breaks a tie
-away from the cell the character is in: in an area small enough to be all on
-screen every cell ties, and the nearest was always its own.
+settled player), so no Path walks it the last few px: each such walk overshot,
+and the next walked back, so it tapped left and right for as long as it stood.
 
 **Crowded out.** Once someone has settled and no cell is free of them
 (`free_share` 0), the destination is the character's last sure position. It and
@@ -166,6 +175,28 @@ def fires(
     return None
 
 
+def spots(stretch: Stretch, mob: MobBox, attacks: Sequence[Attack]) -> list[Point]:
+    """
+    The spots on `stretch` a cast at `mob` is tried from: the one nearest the
+    mob's feet, and for each attack, facing each way, the one nearest where its
+    reach is centred on the mob across x. Each once, in that order.
+    """
+    middle = feet(mob)[0]
+    xs = [middle]
+    for attack in attacks:
+        reach = attack.reach
+        # Facing left the reach's centre is this far from the feet; facing
+        # right, as far the other way.
+        centre = (reach.lt_x + reach.rb_x) / 2
+        xs += [middle - centre, middle + centre]
+    found: list[Point] = []
+    for x in dict.fromkeys(min(max(x, stretch.left), stretch.right) for x in xs):
+        y = stretch.y_at(x)
+        assert y is not None  # x is within the stretch
+        found.append((x, y))
+    return found
+
+
 def best_spot(
     stretches: Sequence[Stretch],
     mobs: Sequence[MobBox],
@@ -176,7 +207,7 @@ def best_spot(
     scale: tuple[float, float],
 ) -> tuple[Point, int] | None:
     """
-    Of the spots on each stretch nearest each mob, outside `NEAR` of `others`,
+    Of the `spots` on each stretch for each mob, outside `NEAR` of `others`,
     where an attack fires: the one where the earliest attack does, then where
     that attack reaches the most mobs, then the nearest to `here`. None when no
     attack fires on any.
@@ -188,20 +219,17 @@ def best_spot(
     best_rank: tuple[int, int, float] | None = None
     for stretch in stretches:
         for mob in mobs:
-            x = min(max(feet(mob)[0], stretch.left), stretch.right)
-            y = stretch.y_at(x)
-            assert y is not None  # x is within the stretch
-            spot = (x, y)
-            if near(spot, others):
-                continue
-            found = fires(spot, mobs, attacks, scale=scale)
-            if found is None:
-                continue
-            index, count = found
-            distance = 0.0 if here is None else math.dist(spot, here)
-            rank = (-index, count, -distance)
-            if best_rank is None or rank > best_rank:
-                best, best_rank = (spot, count), rank
+            for spot in spots(stretch, mob, attacks):
+                if near(spot, others):
+                    continue
+                found = fires(spot, mobs, attacks, scale=scale)
+                if found is None:
+                    continue
+                index, count = found
+                distance = 0.0 if here is None else math.dist(spot, here)
+                rank = (-index, count, -distance)
+                if best_rank is None or rank > best_rank:
+                    best, best_rank = (spot, count), rank
     return best
 
 
@@ -259,6 +287,10 @@ class HuntingAreaSource:
         self._last_sure: Point | None = None
         #: When each cell was last seen, by its middle.
         self._seen: dict[Point, float] = {}
+        #: When the character was last on each cell, by its middle.
+        self._been_in: dict[Point, float] = {}
+        #: When the character was last on each stretch, by its middle.
+        self._been_on: dict[Point, float] = {}
 
     # --- DestinationSource -------------------------------------------------------
 
@@ -271,8 +303,9 @@ class HuntingAreaSource:
         now = self.provider.data.clock()
         here = self._here()
         self._mark_seen(self._camera(), now)
-        presence = self._presence()
         stretches = self._stretches()
+        self._mark_been(here, stretches, now)
+        presence = self._presence()
         others = presence.others if presence.settled else ()
         if self._crowded_out(presence, stretches, others):
             return self._crowd_out()
@@ -403,6 +436,29 @@ class HuntingAreaSource:
             if left <= x <= right and top <= y <= bottom:
                 self._seen[cell.middle] = now
 
+    def _mark_been(
+        self, here: Point | None, stretches: Sequence[Stretch], now: float
+    ) -> None:
+        """
+        Note the cell the character is on, and its stretch, as been on now:
+        the nearest cell whose x it is within, within `ARRIVAL` of its height.
+        Nothing when it is unsure, or on none.
+        """
+        if here is None:
+            return
+        x, y = here
+        on: tuple[float, Stretch, Stretch] | None = None
+        for stretch in stretches:
+            for cell in cells((stretch,)):
+                height = cell.y_at(x)
+                if height is None or abs(height - y) > self.ARRIVAL:
+                    continue
+                if on is None or abs(height - y) < on[0]:
+                    on = (abs(height - y), stretch, cell)
+        if on is not None:
+            self._been_on[on[1].middle] = now
+            self._been_in[on[2].middle] = now
+
     # --- picking -----------------------------------------------------------------
 
     def _pick(
@@ -435,17 +491,32 @@ class HuntingAreaSource:
         self, here: Point | None, stretches: Sequence[Stretch], others: Sequence[Point]
     ) -> Point:
         """
-        The middle of the free cell seen least recently; on a tie, the nearest
-        that the character is not in.
+        The middle of the free cell seen least recently; on a tie, the one on
+        the stretch the character was on least recently, then the one it was
+        in least recently, then the nearest. See the module's docstring.
         """
         start = here or self._last_sure
         free = free_cells(stretches, others)
         assert free, "a pick is made only while a cell is free"
+        never = -math.inf
+
+        def stretch_been(cell: Stretch) -> float:
+            x = cell.middle[0]
+            return next(
+                (
+                    self._been_on.get(s.middle, never)
+                    for s in stretches
+                    if s.platform == cell.platform and s.left <= x <= s.right
+                ),
+                never,
+            )
+
         cell = min(
             free,
             key=lambda c: (
-                self._seen.get(c.middle, -math.inf),
-                start is not None and on_stretches(start, (c,)),
+                self._seen.get(c.middle, never),
+                stretch_been(c),
+                self._been_in.get(c.middle, never),
                 0.0 if start is None else math.dist(c.middle, start),
             ),
         )
