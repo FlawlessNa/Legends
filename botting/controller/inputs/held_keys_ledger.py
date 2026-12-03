@@ -37,13 +37,21 @@ nothing about repetition. Neither reconciliation point can restore it, so "nobod
 is the representable default rather than a separately modelled "unknown". The errors are
 not symmetric: emitting repeats with no owner is the defect **A7 Typematic Legality**
 names, while emitting no repeats is always physically producible.
+
+Facing
+------
+Also beside the held set: the last ``left`` or ``right`` keydown delivered to each
+client, which is the way the character faces. Main Process cannot see the screen, so
+the keys are all it knows facing by. A release leaves it as it was, and so does a
+focus switch: the character still faces that way. A listener (`watch_facing`) hears
+each change, which is how the client state reaches the Engines.
 """
 
 import logging
 import multiprocessing
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -54,6 +62,9 @@ MAIN_PROCESS_NAME = "MainProcess"
 # Movement keys are always reconciliation candidates, even before this process has
 # sent any of them: they are the ones a previous Session may have left latched.
 _ALWAYS_SWEPT = frozenset({"left", "right", "up", "down"})
+
+# The keys that turn the character.
+_FACINGS = frozenset({"left", "right"})
 
 
 @dataclass(frozen=True)
@@ -121,6 +132,9 @@ class HeldKeysLedger:
     # keydown that claimed it. Absent means nobody owns.
     _owner: ClassVar[dict[int, tuple[str, float]]] = {}
     _sent_at_least_once: ClassVar[set[str]] = set()
+    # Per handle, the last left/right keydown delivered.
+    _facing: ClassVar[dict[int, str]] = {}
+    _facing_listener: ClassVar[Callable[[int, str], object] | None] = None
     _warned_foreign_read = False
 
     @classmethod
@@ -164,6 +178,7 @@ class HeldKeysLedger:
 
         now = time.monotonic()
         with cls._lock:
+            facing_before = cls._facing.get(handle)
             entry = cls._held.setdefault(handle, set())
             for key, event in pairs:
                 if not isinstance(key, str):
@@ -172,12 +187,17 @@ class HeldKeysLedger:
                 if event == "keydown":
                     entry.add(key)
                     cls._owner[handle] = (key, now)
+                    if key in _FACINGS:
+                        cls._facing[handle] = key
                 elif event == "keyup":
                     entry.discard(key)
                     cls._owner.pop(handle, None)
             if not entry:
                 cls._held.pop(handle, None)
+            facing = cls._facing.get(handle)
         cls._check_single_holder(handle)
+        if facing is not None and facing != facing_before:
+            cls._tell_facing(handle, facing)
 
     @classmethod
     def input_state(cls, handle: int) -> InputState:
@@ -202,6 +222,35 @@ class HeldKeysLedger:
             typematic_owner=key,
             owner_elapsed=max(0.0, time.monotonic() - stamp),
         )
+
+    @classmethod
+    def facing(cls, handle: int) -> str | None:
+        """
+        :param handle: Handle to the client window.
+        :return: The last ``left``/``right`` keydown delivered to that client, or
+            None before one was.
+        """
+        with cls._lock:
+            return cls._facing.get(handle)
+
+    @classmethod
+    def watch_facing(cls, listener: Callable[[int, str], object] | None) -> None:
+        """
+        Set who hears each change of facing, with the handle and the new facing,
+        right after the Step that changed it is recorded. None stops it.
+        """
+        cls._facing_listener = listener
+
+    @classmethod
+    def _tell_facing(cls, handle: int, facing: str) -> None:
+        """Tell the listener. Never raises into the send loop that recorded it."""
+        listener = cls._facing_listener
+        if listener is None:
+            return
+        try:
+            listener(handle, facing)
+        except Exception:
+            logger.exception("The facing listener raised on %s %s.", handle, facing)
 
     @classmethod
     def note_sent(cls, key: object) -> None:
@@ -230,7 +279,8 @@ class HeldKeysLedger:
         """
         Drops a client's entry, asserting that nothing of its is held any more. Called
         by `release_all` once the releases have been sent. Nothing held means nothing
-        owns typematic, so the owner goes with it.
+        owns typematic, so the owner goes with it. The facing stays: the character
+        still faces the way it did.
         :param handle: Handle to the client window.
         :return: None
         """
@@ -250,6 +300,7 @@ class HeldKeysLedger:
             cls._held.clear()
             cls._owner.clear()
             cls._sent_at_least_once.clear()
+            cls._facing.clear()
 
     @classmethod
     def snapshot(cls) -> dict[int, frozenset[str]]:

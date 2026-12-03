@@ -100,7 +100,8 @@ def record(
         the Step was recorded to it.
     :param cause: ``step`` for a Step of an Input Sequence, ``release`` for a
         release outside one (`release_keys`, which `release_all` and the send
-        loop's forced and cancel releases go through).
+        loop's forced and cancel releases go through), ``hold`` and ``lease``
+        for a hold's Steps (`hold_keys`).
     :param sent_at: `stamp`, taken when ``SendInput`` returned.
     :param origin: The Movement Plan component that produced the Step (its
         Provenance), ``None`` when the Step has none to give.

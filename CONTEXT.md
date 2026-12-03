@@ -215,6 +215,18 @@ the currently focused one.
 _Avoid_: held-keys state, keys sent — the historical set of every key ever
 sent answers a different question than what is down right now.
 
+**Desired Keys**:
+The set of keys that should be down now at a client, as a DecisionMaker asks for
+them: a walk as keys held, rather than a script that presses them. Main Process
+keeps them down with a **hold** (`hold_keys`), an Action that reads the
+Held-Keys Ledger and sends only the differences, repeats the key owning
+typematic, and takes the focus lock per Step. A newer request with the same
+identifier supersedes the running hold instead of cancelling it; a lease
+releases the keys when no request renews it. Direction keys only, one per axis.
+_Avoid_: Held keys — that is what the ledger records, which Desired Keys are
+compared against; "hold" alone for the set — a hold is the Action, and a
+**Hold** (above) is one key's span down.
+
 **Typematic ownership**:
 The entitlement, held by at most one key at a time, to be the one Windows repeats
 while it stays down. A keydown claims it, a later keydown takes it away, and any
@@ -242,13 +254,18 @@ _Avoid_: Soft invariant, warning, heuristic.
 The handoff where one Input Sequence reached its end and the next was compiled
 afterwards from the resulting position, inheriting whatever keys were left down.
 The normal route-cycle boundary; carrying a direction key across it is
-deliberate, and avoids a stop-start stutter.
+deliberate, and avoids a stop-start stutter. A hold superseded by a newer
+request is one too, with no boundary at all: the keys in both Desired Keys stay
+down, and nothing is sent for them.
 _Avoid_: Chaining, follow-on.
 
 **Preemption**:
-The handoff where a higher-priority Action cancelled an Input Sequence
-mid-flight, ending its Delivered Prefix at an arbitrary Step. Always originates
-from a different DecisionMaker — a route cycle can never preempt itself.
+The handoff where a higher-priority Action cancelled an Input Sequence or a
+hold mid-flight, ending its Delivered Prefix at an arbitrary Step; every
+direction key is then released (D2). Usually from a different DecisionMaker,
+though not always: a DecisionMaker's own cast cutting its own hold is one.
+A route cycle never preempts itself with another walk: a newer walk supersedes
+the hold instead.
 _Avoid_: Interrupt, cancellation — "cancellation" is the mechanism, Preemption
 is the handoff it produces.
 

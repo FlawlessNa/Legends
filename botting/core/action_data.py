@@ -40,6 +40,12 @@ class ActionRequest:
 
     # Whether to cancel a task with same identifier
     cancels_itself: bool = field(default=False)
+    # Whether a request with this identifier that finds its task still running
+    # updates that task instead of cancelling it (a hold, `hold_keys`). Main
+    # Process then calls the procedure with one more keyword, `updates`: the
+    # `Updates` the newer requests reach it through. Wins over `cancels_itself`
+    # while the task runs.
+    supersedes_itself: bool = field(default=False)
     cancel_tasks: list[str] = field(default_factory=list)
 
     # Used when this task is blocked from being scheduled by another task
@@ -59,9 +65,12 @@ class ActionRequest:
     # e.g. a partial over a manager proxy.
     result_callbacks: list[Callable[[object], object]] = field(default_factory=list)
     task: asyncio.Task | None = field(default=None, init=False)
+    # Set in Main Process when a superseding request is scheduled: what the newer
+    # requests reach its task through. None for every other request.
+    updates: Updates | None = field(default=None, init=False)
     discord_request: DiscordRequest | None = field(default=None)
-    args: tuple = field(default_factory=tuple)
-    kwargs: dict = field(default_factory=dict)
+    args: tuple[Any, ...] = field(default_factory=tuple)
+    kwargs: dict[str, Any] = field(default_factory=dict[str, Any])
 
     # Identifies the DecisionMaker._decide() call this request originated from.
     # Stamped at send time by DecisionMaker.send(); None when no decision caused it.
@@ -86,6 +95,60 @@ class ActionRequest:
         if other is None:
             return True
         return self.priority < other.priority
+
+
+class Updates:
+    """
+    The newer requests a running superseding Action takes, in Main Process
+    (`ActionRequest.supersedes_itself`).
+
+    The Task Manager makes one when it schedules such a request, and hands it to
+    the procedure as its `updates` keyword. A later request with the same
+    identifier replaces `request` instead of cancelling the task, and wakes a
+    procedure waiting in `wait`. The procedure reads the newer arguments off
+    `request`; only the newest is kept, since each one says the whole of what
+    is wanted now.
+
+    The superseding request's `callbacks` are not called and its priority is not
+    gated: the Action it updates was gated when it was scheduled.
+    """
+
+    def __init__(self, request: ActionRequest) -> None:
+        self.request = request
+        self._arrived = asyncio.Event()
+
+    def supersede(self, request: ActionRequest) -> None:
+        """Take `request` as the newest, and wake the procedure."""
+        self.request = request
+        self._arrived.set()
+
+    async def wait(self, timeout: float) -> bool:
+        """
+        Wait up to `timeout` seconds for a newer request.
+        :return: Whether one arrived since the last call.
+        """
+        if not self._arrived.is_set() and timeout > 0:
+            try:
+                await asyncio.wait_for(self._arrived.wait(), timeout)
+            except TimeoutError:
+                pass
+        arrived = self._arrived.is_set()
+        self._arrived.clear()
+        return arrived
+
+    def report(self, result: object) -> None:
+        """
+        Hand `result` to the newest request's `result_callbacks`, as the Task
+        Manager does with a completed procedure's return value: each callback
+        isolated, and a raise logged, never propagated into the procedure.
+        """
+        for callback in self.request.result_callbacks:
+            try:
+                callback(result)
+            except Exception:
+                logger.exception(
+                    "Result callback for %s raised.", self.request.identifier
+                )
 
 
 @dataclass

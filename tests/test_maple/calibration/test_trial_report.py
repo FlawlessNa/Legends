@@ -10,6 +10,7 @@ import json
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -701,3 +702,26 @@ def test_key_records_are_ordered_by_their_time_not_by_file_order(
     jump = trial_report.Move("JUMP_RIGHT", (10, 0), (60, 0), 50)
     assert trial_report.takeoff_key(shuffled, jump) == shuffled[2]
     assert trial_report.stop_key(shuffled, walk) == shuffled[3]
+
+
+def test_a_holds_key_records_keep_their_cause_and_are_never_a_take_off(
+    record: Path, tmp_path: Path
+) -> None:
+    """
+    #707: a hold's Steps carry the causes ``hold`` and ``lease``, and no
+    Provenance. The report keeps the cause as it reads it, and judges take-offs
+    on Provenance, so a hold's key is never taken for a move's.
+    """
+    keys = [
+        key("overshoot-1", "key.down", "right", 0.06, 0),
+        key("overshoot-1", "key.down", "space", 0.46, None),
+        key("overshoot-1", "key.up", "space", 0.50, None),
+    ]
+    for record_, cause in zip(keys[1:], ("hold", "lease"), strict=True):
+        cast("dict[str, object]", record_["payload"])["cause"] = cause
+    run = trial_report.analyze(record, session_for(record, tmp_path / "session", keys))
+
+    assert run.session is not None
+    causes = [(k.key, k.cause) for k in run.session.keys["overshoot-1"]]
+    assert causes == [("right", "step"), ("space", "hold"), ("space", "lease")]
+    assert run.judged["overshoot"][0].takeoff_key is None

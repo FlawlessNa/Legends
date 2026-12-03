@@ -153,8 +153,11 @@ ActionOutcome = Literal["completed", "cancelled", "raised"]
 SessionEndCause = Literal["completed", "stop_file", "interrupted", "error"]
 #: What sent a key: ``step``, a Step of an Input Sequence in the send loop;
 #: ``release``, `release_keys` - a sequence's forced releases and the releases on
-#: its cancellation, `release_all` (focus switch, Session start and end), a pause.
-KeyCause = Literal["step", "release"]
+#: its cancellation, a hold's on its cancellation, `release_all` (focus switch,
+#: Session start and end), a pause; ``hold``, a Step of a hold (`hold_keys`): its
+#: Desired Keys pressed, released or repeated; ``lease``, a hold's release when its
+#: lease ran out.
+KeyCause = Literal["step", "release", "hold", "lease"]
 
 
 class ActionPayload(TypedDict):

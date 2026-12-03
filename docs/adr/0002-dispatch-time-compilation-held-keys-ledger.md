@@ -83,3 +83,49 @@ arbitrary Step inside its send loop.
   the mechanism issue #27 anticipated. Delivered by #27: the release sits on
   the `focused_inputs` cancellation path, inside the same critical section,
   and `ActionRequest.cancel_callback` is gone.
+
+## Amendment: holds and the client state (#707, 2026-12-03)
+
+Part of the movement-and-combat epic (#705). A walk is no longer only a script
+compiled at dispatch: it can be a set of keys that should be down now, the
+**Desired Keys**, which Main Process keeps down.
+
+- **The unit reconciled at dispatch may be a desired key set.** `hold_keys(hwnd,
+  desired, lease)` is an Action procedure that reads the Held-Keys Ledger and
+  sends only the differences: held direction keys not desired go up, desired
+  ones not held go down, in one Step. A desired set that agrees with the ledger
+  sends nothing. Between reconciles it repeats the key that owns typematic, if
+  that key is desired, at the cadence a compiled walk fills with
+  (`TYPEMATIC_DELAY`, then `typematic_delay`); a desired key that does not own
+  typematic stays down silently (A7). A hold manages direction keys only, never
+  both keys of an axis, so it never touches a key another Action holds.
+  Atomic moves and casts keep the path above: compiled at dispatch through
+  `compile_and_send`, which is unchanged.
+- **A hold takes the focus lock for each Step only**, not for its life, so
+  another Action (a potion, another client) runs between two of its Steps. The
+  Step reads the ledger again inside the lock. Unlike `activate`, the Step always
+  waits for the lock, so it never lands inside another Action's critical
+  section. The load-bearing assumption stands: a focus switch releases every key
+  of the window losing focus. A hold outlives that release, and its next Step
+  brings its window back to the front and presses its keys again.
+- **Superseding.** A request sent with `supersedes_itself` whose identifier
+  matches a running hold updates that hold's desired keys and lease, through
+  `Updates`, instead of cancelling it (`AsyncTaskManager._handle_duplicate_request`).
+  Keys in both sets stay down.
+- **The lease.** When it runs out with no newer request, the hold releases its
+  keys (key cause `lease`) and ends, so a stalled Engine never leaves a key down.
+- **Releases.** Cancelling a hold (a Preemption) releases every direction key the
+  ledger holds, as `focused_inputs` does (D2). `release_all` and Discord `PAUSE`'s
+  release end the client's holds first (`end_holds`), so their keys stay up. The
+  focus switch's release does not end them.
+- **Reports.** A hold calls its request's `result_callbacks` on every reconcile
+  with a `HoldReport`: the direction keys that stayed down since the previous
+  reconcile, and for how long. Its end reports nothing more.
+- **Main publishes the client state.** Per client, a `metadata` entry
+  (`client_state/<ign>`) holds the highest priority among the Actions running
+  for it, and its facing: the last `left`/`right` keydown delivered, which the
+  ledger keeps beside the held set. An Engine reads it (`read_client_state`).
+  This departs from the rejection above of "pushing ledger state to
+  DecisionMakers" only in kind: the held set is still read at dispatch and never
+  published, so no compile→dispatch race returns. The facing and the priority
+  are what a decision needs before it sends anything at all.

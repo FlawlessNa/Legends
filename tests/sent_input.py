@@ -8,7 +8,10 @@ What the controller sends to a game client, recorded where it leaves the process
 - `activate`, so no window is brought to the foreground;
 - `_physically_held`, so `release_all`'s reconciliation sweep reads no physical
   keyboard;
-- `asyncio.sleep`, which advances a virtual clock instead of waiting.
+- `asyncio.sleep`, which advances a virtual clock instead of waiting, unless the
+  test brings a clock of its own (`install`'s `clock`, such as a
+  `tests.virtual_time` loop's), which then stamps each key event and leaves
+  `asyncio.sleep` alone.
 
 Everything above them (`press`, `write`, `release_all`, `focused_inputs`, the
 Held-Keys Ledger) runs as it does live, so a recorded Step is one the game would
@@ -18,7 +21,7 @@ have received, at the time it would have received it.
 import asyncio
 import importlib
 import string
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -75,6 +78,7 @@ class SentInput:
     sleeps: list[float] = field(default_factory=list[float])
     now: float = 0.0
     _names: dict[int, str] = field(default_factory=dict[int, str])
+    _clock: Callable[[], float] | None = None
 
     def keys(self) -> list[tuple[str, Event]]:
         """The steps without their times: `(key, event)` in order."""
@@ -98,7 +102,8 @@ class SentInput:
 
     def record(self, key: str, event: Event, typed: bool) -> None:
         """Note one key event, sent now."""
-        self.steps.append(Sent(key, event, self.now, typed))
+        at = self.now if self._clock is None else self._clock()
+        self.steps.append(Sent(key, event, at, typed))
 
 
 def _key_names(handle: int) -> dict[int, str]:
@@ -115,15 +120,22 @@ def _key_names(handle: int) -> dict[int, str]:
     return names
 
 
-def install(monkeypatch: pytest.MonkeyPatch, handle: int) -> SentInput:
+def install(
+    monkeypatch: pytest.MonkeyPatch,
+    handle: int,
+    clock: Callable[[], float] | None = None,
+) -> SentInput:
     """
     Record what is sent to `handle` instead of sending it.
 
     :param monkeypatch: The test's, which undoes every patch when it ends.
     :param handle: The window the test sends to. Any integer: no window is needed.
+    :param clock: What stamps each key event. Given, `asyncio.sleep` is not patched:
+        the clock is the event loop's own (`tests.virtual_time`). Omitted, the
+        patched `asyncio.sleep` advances `SentInput.now`.
     :return: The record, filled as the test sends.
     """
-    sent = SentInput(_names=_key_names(handle))
+    sent = SentInput(_names=_key_names(handle), _clock=clock)
     real_sleep = asyncio.sleep
 
     async def _sleep(delay: float, result: object = None) -> object:
@@ -160,7 +172,8 @@ def install(monkeypatch: pytest.MonkeyPatch, handle: int) -> SentInput:
     async def _activate(hwnd: int) -> bool:
         return False
 
-    monkeypatch.setattr(asyncio, "sleep", _sleep)
+    if clock is None:
+        monkeypatch.setattr(asyncio, "sleep", _sleep)
     monkeypatch.setattr(focused_inputs_module, "_send_input", _send_input)
     monkeypatch.setattr(focused_inputs_module, "activate", _activate)
     monkeypatch.setattr(focused_inputs_module, "_physically_held", lambda hwnd: set())

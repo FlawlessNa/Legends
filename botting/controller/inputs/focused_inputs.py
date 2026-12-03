@@ -3,12 +3,13 @@ Low-level module that handles sending inputs to the focused window through SendI
 """
 
 import asyncio
+import contextlib
 import ctypes
 import logging
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Sequence
 from ctypes import wintypes
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import win32con
 from win32api import HIBYTE, GetAsyncKeyState, GetKeyState
@@ -24,11 +25,16 @@ from .inputs_helpers import (
     EXTENDED_KEYS,
     MAPVK_VK_TO_VSC_EX,
     OVERHEAD,
+    TYPEMATIC_DELAY,
     _get_virtual_key,
     _keyboard_layout_handle,
     random_delay,
+    typematic_delay,
 )
 from .shared_resources import SharedResources
+
+if TYPE_CHECKING:
+    from botting.core.action_data import Updates
 
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
@@ -611,15 +617,24 @@ async def activate(hwnd: int) -> bool:
     acquired = False
     if GetForegroundWindow() != hwnd:
         acquired = await SharedResources.focus_lock.acquire()
-        logger.debug("Activating window %s", hwnd)
-        # Before activating, make sure to release any keys that are currently pressed.
-        release_all(GetForegroundWindow())
-        Dispatch("WScript.Shell").SendKeys("%")
-        SetForegroundWindow(hwnd)
+        _bring_to_front(hwnd)
 
     elif not acquired and not SharedResources.focus_lock.locked():
         acquired = await SharedResources.focus_lock.acquire()
     return acquired
+
+
+def _bring_to_front(hwnd: int) -> None:
+    """
+    The focus switch itself, made while holding the focus lock: every key of the
+    window losing focus is released first (ADR 0002's load-bearing assumption), then
+    `hwnd` is brought to the foreground. A hold running on the window losing focus
+    keeps running, and presses its keys again on its next Step.
+    """
+    logger.debug("Activating window %s", hwnd)
+    _release_and_reconcile(GetForegroundWindow())
+    Dispatch("WScript.Shell").SendKeys("%")
+    SetForegroundWindow(hwnd)
 
 
 def release_all(hwnd: int | None = None) -> None:
@@ -629,12 +644,23 @@ def release_all(hwnd: int | None = None) -> None:
     the other being the session-start sweep - so it also releases any key found down
     that the ledger did not know about (a human keystroke, or a leftover from a
     previous Session).
+
+    It ends every hold running on the window first (`end_holds`), so the keys stay
+    up: a Session ending, `KILL`, a chat message. The focus switch's release, which a
+    hold outlives, is `_release_and_reconcile` alone.
     :param hwnd: Handle to the window to release the keys from. Defaults to foreground.
     :return: None
     """
     require_main_process("release_all")
     if hwnd is None:
         hwnd = GetForegroundWindow()
+    end_holds(hwnd)
+    _release_and_reconcile(hwnd)
+
+
+def _release_and_reconcile(hwnd: int) -> None:
+    """`release_all` without ending the holds: the focus switch's release."""
+    require_main_process("release_all")
     keys_to_release = set(HeldKeysLedger.keys_held(hwnd))
     stragglers = _physically_held(hwnd) - keys_to_release
     if stragglers:
@@ -947,6 +973,273 @@ async def compile_and_send(
     return await focused_inputs(hwnd, compiler=compiler)
 
 
+# --- Desired Keys: a hold --------------------------------------------------
+
+#: The keys a hold manages, in the order it presses them: the only keys it presses
+#: or releases, so a key another Action holds (a skill key mid-cast) is never its
+#: business. A vertical key goes after a horizontal one, so it owns typematic, as a
+#: walk into a rope's `secondary_direction` does in `movements_v2.move`.
+DIRECTIONS: tuple[str, ...] = ("left", "right", "up", "down")
+
+
+@dataclass(frozen=True)
+class HoldReport:
+    """
+    What a hold hands its `result_callbacks` on every reconcile: the direction keys
+    that stayed down since the previous reconcile, and for how many seconds. Summed
+    by the reader, it is how long each key was held, which a key held against a wall
+    still counts (the Delivery Gate).
+    """
+
+    keys: frozenset[str]
+    seconds: float
+
+
+#: Every running hold, per client window. `end_holds` cancels them.
+_holds: dict[int, set[asyncio.Task[Any]]] = {}
+
+
+def end_holds(hwnd: int) -> None:
+    """
+    Cancel every hold running on `hwnd`. Each releases its direction keys as it ends
+    (`hold_keys`), and none presses again. Called by `release_all`, and by Discord
+    `PAUSE`'s release.
+    :param hwnd: Handle to the client window.
+    """
+    try:
+        current = asyncio.current_task()
+    except RuntimeError:  # no running loop: a Session starting or ending
+        current = None
+    for task in list(_holds.get(hwnd, ())):
+        if task is not current:
+            task.cancel()
+
+
+async def hold_keys(
+    hwnd: int,
+    desired: Iterable[str],
+    lease: float = 0.4,
+    *,
+    updates: Updates | None = None,
+) -> None:
+    """
+    Keep the **Desired Keys** down on `hwnd` until the lease runs out: an Action
+    procedure that holds direction keys, rather than a script that presses them.
+
+    Each reconcile reads the Held-Keys Ledger and sends only the differences: the
+    direction keys held and not desired go up, the desired ones not held go down, in
+    one Step. Keys in both stay down, and a desired set that agrees with the ledger
+    sends nothing. Between reconciles it repeats the key that owns typematic, if it
+    is desired, at the cadence `movements_v2` fills a walk with: the first repeat
+    `TYPEMATIC_DELAY` after this hold pressed it, then every `typematic_delay`. A key
+    that does not own typematic stays down silently (**A7**).
+
+    **The focus lock is taken for each Step only**, so another Action runs between
+    two of them. A Step waits for the lock, then brings `hwnd` to the front if a
+    focus switch took it away. That switch released the keys (ADR 0002), so the
+    Step presses them again.
+
+    **Superseding.** Sent with `supersedes_itself`, a newer request with the same
+    identifier reaches the running hold through `updates` instead of cancelling it:
+    its desired keys and lease replace these, and the hold reconciles at once. Its
+    Steps then carry the newer request's Correlation ID.
+
+    **Releases.** When the lease runs out, the direction keys are released (cause
+    ``lease``), so a stalled Engine never leaves a key down. A cancellation (a
+    Preemption, `end_holds`) releases every direction key the ledger holds (D2).
+
+    :param hwnd: Handle to the client window.
+    :param desired: The direction keys that should be down now; empty releases them.
+        Never both keys of an axis.
+    :param lease: Seconds the hold lasts past its last request.
+    :param updates: What the Task Manager passes a superseding request's procedure.
+    :raises ValueError: A desired key is not a direction, or both of an axis are.
+    """
+    require_main_process("hold_keys")
+    hold = _Hold(hwnd, desired, lease, updates)
+    task = asyncio.current_task()
+    assert task is not None, "a hold runs as a task"
+    _holds.setdefault(hwnd, set()).add(task)
+    try:
+        await hold.run()
+    finally:
+        _holds[hwnd].discard(task)
+        if not _holds[hwnd]:
+            del _holds[hwnd]
+        # A cancellation, or a raise: every direction key goes up (D2). After the
+        # lease ran out, the ledger holds none and nothing is sent.
+        left_down = sorted(set(HeldKeysLedger.keys_held(hwnd)) & set(DIRECTIONS))
+        if left_down:
+            release_keys(left_down, hwnd, correlation_id=hold.correlation_id)
+
+
+@dataclass(frozen=True)
+class _HoldStep:
+    """One Step of a hold: its keys and events, and whether it is a repeat."""
+
+    keys: list[str]
+    events: list[EVENTS]
+    presses: list[str]
+    repeat: bool
+
+
+class _Hold:
+    """One running hold: its Desired Keys, its lease, and its repeat clock."""
+
+    def __init__(
+        self,
+        hwnd: int,
+        desired: Iterable[str],
+        lease: float,
+        updates: Updates | None,
+    ) -> None:
+        self.hwnd = hwnd
+        self.updates = updates
+        self.loop = asyncio.get_running_loop()
+        self.desired: frozenset[str] = _desired_keys(desired)
+        self.deadline = self.loop.time() + lease
+        self.correlation_id = (
+            None if updates is None else updates.request.correlation_id
+        )
+        # The key this hold pressed and has not repeated yet: its first repeat waits
+        # out the typematic delay. A key owning on its own (held going in, or
+        # repeated already) repeats at the cadence.
+        self.pressed: str | None = None
+        self.gap = next(typematic_delay)
+        # What the previous reconcile left down, and when: the next report's base.
+        self.reported_at = self.loop.time()
+        self.reported_keys: frozenset[str] = frozenset()
+
+    async def run(self) -> None:
+        while True:
+            if self.loop.time() >= self.deadline:
+                self.desired = frozenset()
+                await self.reconcile("lease")
+                return
+            await self.reconcile("hold")
+            await self.wait()
+
+    async def reconcile(self, cause: KeyCause) -> None:
+        """Send the Step the ledger and the Desired Keys call for, if any; report."""
+        held_before = _directions_held(self.hwnd)
+        if self.step(get_input_state(self.hwnd)) is not None:
+            async with _focus_for_step(self.hwnd):
+                # Read again inside the lock: the wait for it, or the focus switch,
+                # may have changed what is down.
+                step = self.step(get_input_state(self.hwnd))
+                if step is not None:
+                    self.send(step, cause)
+        now = self.loop.time()
+        report = HoldReport(self.reported_keys & held_before, now - self.reported_at)
+        self.reported_at = now
+        self.reported_keys = _directions_held(self.hwnd)
+        if self.updates is not None:
+            self.updates.report(report)
+
+    def step(self, state: InputState) -> _HoldStep | None:
+        """The Step due now, or None."""
+        held = state.held_keys
+        releases = [key for key in DIRECTIONS if key in held - self.desired]
+        presses = [key for key in DIRECTIONS if key in self.desired - held]
+        if releases or presses:
+            ups: list[EVENTS] = ["keyup"] * len(releases)
+            downs: list[EVENTS] = ["keydown"] * len(presses)
+            return _HoldStep(releases + presses, ups + downs, presses, repeat=False)
+        owner = state.typematic_owner
+        if (
+            owner is not None
+            and owner in self.desired
+            and state.owner_elapsed >= self.repeat_after(owner)
+        ):
+            return _HoldStep([owner], ["keydown"], [owner], repeat=True)
+        return None
+
+    def repeat_after(self, owner: str) -> float:
+        """How long after its last keydown `owner` repeats."""
+        return TYPEMATIC_DELAY if owner == self.pressed else self.gap
+
+    def send(self, step: _HoldStep, cause: KeyCause) -> None:
+        """One Step: to the client, then to the ledger and the key times."""
+        structure = input_constructor(self.hwnd, [step.keys], [step.events])[0]
+        _send_input(structure)
+        _record_delivered(
+            self.hwnd,
+            list(step.keys),
+            list(step.events),
+            cause,
+            None,
+            self.correlation_id,
+        )
+        if step.repeat:
+            self.pressed = None
+            self.gap = next(typematic_delay)
+        else:
+            # The last keydown owns typematic; a release-only Step leaves no owner.
+            self.pressed = step.presses[-1] if step.presses else None
+
+    async def wait(self) -> None:
+        """Until the next repeat is due, the lease runs out, or an update arrives."""
+        until = self.deadline
+        state = get_input_state(self.hwnd)
+        owner = state.typematic_owner
+        if owner is not None and owner in self.desired:
+            due = self.repeat_after(owner) - state.owner_elapsed
+            until = min(until, self.loop.time() + max(due, 0.0))
+        timeout = max(until - self.loop.time(), 0.0)
+        if self.updates is None:
+            await asyncio.sleep(timeout)
+        elif await self.updates.wait(timeout):
+            request = self.updates.request
+            self.take(request.args, request.kwargs)
+            self.correlation_id = request.correlation_id
+
+    def take(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+        """A superseding request's arguments: its Desired Keys and a new lease."""
+        hwnd, desired, lease = _hold_arguments(*args, **kwargs)
+        if hwnd != self.hwnd:
+            logger.error(
+                "A hold on %s was superseded by a request for %s; ignored.",
+                self.hwnd,
+                hwnd,
+            )
+            return
+        self.desired = _desired_keys(desired)
+        self.deadline = self.loop.time() + lease
+
+
+def _hold_arguments(
+    hwnd: int, desired: Iterable[str], lease: float = 0.4
+) -> tuple[int, Iterable[str], float]:
+    """`hold_keys`'s own arguments, read off a superseding request's."""
+    return hwnd, desired, lease
+
+
+def _desired_keys(desired: Iterable[str]) -> frozenset[str]:
+    keys = frozenset(desired)
+    if not keys <= set(DIRECTIONS):
+        raise ValueError(f"A hold holds direction keys only, not {sorted(keys)}")
+    if {"left", "right"} <= keys or {"up", "down"} <= keys:
+        raise ValueError(f"A hold never holds both keys of an axis: {sorted(keys)}")
+    return keys
+
+
+def _directions_held(hwnd: int) -> frozenset[str]:
+    return HeldKeysLedger.keys_held(hwnd) & frozenset(DIRECTIONS)
+
+
+@contextlib.asynccontextmanager
+async def _focus_for_step(hwnd: int) -> AsyncGenerator[None]:
+    """
+    The focus lock, for one Step of a hold: waited for, then `hwnd` brought to the
+    front if it is not. Unlike `activate`, it always takes the lock, so the Step
+    never lands inside another Action's critical section.
+    """
+    async with SharedResources.focus_lock:
+        if GetForegroundWindow() != hwnd:
+            _bring_to_front(hwnd)
+        yield
+
+
 def get_held_movement_keys(hwnd: int) -> list[str]:
     """
     Returns a list of the currently held movement keys, read from the Held-Keys Ledger.
@@ -1166,7 +1459,8 @@ def _record_delivered(
     :param hwnd: The client window the Step went to.
     :param keys: The key or keys of the Step.
     :param events: The matching event or events.
-    :param cause: ``step`` from the send loop, ``release`` from `release_keys`.
+    :param cause: ``step`` from the send loop, ``release`` from `release_keys`,
+        ``hold`` or ``lease`` from a hold.
     :param origin: The Step's Provenance, when it has one.
     :param correlation_id: The sequence's Correlation ID, None outside an Action.
     """

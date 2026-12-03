@@ -225,6 +225,39 @@ def test_an_older_session_prints_what_it_holds(tmp_path: Path) -> None:
     assert "frame to attack key (at least): none" in printed
 
 
+def test_a_holds_keys_are_held_like_any_others(tmp_path: Path) -> None:
+    """
+    #707: a hold's Steps carry the causes ``hold`` and ``lease``. The report pairs
+    direction keys by ``t``, whatever sent them, so a hold is counted as one.
+    """
+    s = _Session()
+    for kind, at, cause in (
+        ("key.down", 1.0, "hold"),
+        ("key.up", 1.7, "lease"),
+        ("key.down", 2.0, "hold"),
+        ("key.up", 2.1, "hold"),
+    ):
+        payload: dict[str, Any] = {
+            "key": "right",
+            "handle": 7,
+            "t": MONO + at,
+            "wall": (T0 + datetime.timedelta(seconds=at)).timestamp(),
+            "cause": cause,
+            "origin": None,
+        }
+        if kind == "key.up":
+            payload["held"] = True
+        s.add(at, kind, payload, "p")
+    session = load_session(s.write(tmp_path / "held") / "telemetry.jsonl")
+
+    found = mcr.holds(session.records, mcr.DIRECTION_KEYS)
+
+    assert [(h.key, round(h.up - h.down, 3)) for h in found] == [
+        ("right", 0.7),
+        ("right", 0.1),
+    ]
+
+
 def test_the_command_line_reads_a_session_and_refuses_a_missing_one(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

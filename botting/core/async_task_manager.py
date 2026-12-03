@@ -18,7 +18,8 @@ from botting.telemetry_events import (
     ActionPayload,
 )
 
-from .action_data import ActionRequest
+from .action_data import ActionRequest, Updates
+from .client_state import ClientStates
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,16 @@ class AsyncTaskManager:
     _event_loop_overflow = MAX_CONCURRENT_TASKS
     _throttle = 0.1
 
-    def __init__(self, discord_pipe: multiprocessing.connection.Connection) -> None:
+    def __init__(
+        self,
+        discord_pipe: multiprocessing.connection.Connection,
+        client_states: ClientStates | None = None,
+    ) -> None:
+        """
+        :param discord_pipe: Where Discord messages of the requests go.
+        :param client_states: Where the priority holding each client is published
+            for the Engines. Omitted, it is kept in this process only.
+        """
         self.queue = asyncio.PriorityQueue()
         self.running_tasks: dict[str, ActionRequest] = {}
         self.discord_pipe = discord_pipe
@@ -47,6 +57,9 @@ class AsyncTaskManager:
         #: told to stop, so the Session can say it ended in error even though
         #: `start()` - and so `SessionManager.launch` - returns normally.
         self.failure: BaseException | None = None
+        self.client_states = (
+            client_states if client_states is not None else ClientStates()
+        )
 
     async def start(self) -> None:
         while True:
@@ -67,22 +80,43 @@ class AsyncTaskManager:
             self._check_for_queue_overflow()
 
     async def _process_request(self, request: ActionRequest) -> None:
-        if request.identifier in self.running_tasks:
-            self._handle_duplicate_request(request)
+        if request.identifier in self.running_tasks and self._handle_duplicate_request(
+            request
+        ):
+            return
         await self._handle_priority(request)
 
-    def _handle_duplicate_request(self, request: ActionRequest) -> None:
+    def _handle_duplicate_request(self, request: ActionRequest) -> bool:
+        """
+        A request whose identifier is already running.
+
+        A superseding one (`supersedes_itself`) updates the running task in place,
+        through its `Updates`, when that task is still running: nothing is
+        cancelled, nothing is scheduled, and no ``action.*`` record is written (a
+        hold is superseded on every decision). Otherwise the former task is
+        cancelled if the request cancels itself, and the request goes on to be
+        scheduled.
+        :return: Whether the running task took the request, so that nothing is
+            left to schedule.
+        """
         former = self.running_tasks[request.identifier]
+        if request.supersedes_itself and former.updates is not None:
+            assert former.task is not None  # set on the line before `updates`
+            if not former.task.done():
+                former.updates.supersede(request)
+                return True
+            # Ended, its clean-up not run yet: nothing to update or cancel.
+            return False
         if request.cancels_itself:
             self._emit(ACTION_SELF_CANCELLED, request)
             # A request reaches `running_tasks` only in `_schedule_task`, on the
             # line after its task is created, so this is never None in practice.
             assert former.task is not None
             former.task.cancel()
-        else:
-            raise ValueError(
-                f"Task {request.identifier} already exists and can't cancel itself"
-            )
+            return False
+        raise ValueError(
+            f"Task {request.identifier} already exists and can't cancel itself"
+        )
 
     def _emit(self, event_type: str, request: ActionRequest) -> None:
         """
@@ -151,8 +185,12 @@ class AsyncTaskManager:
             if request.discord_request.img is not None:
                 self.discord_pipe.send(request.discord_request.img)
 
+        kwargs = request.kwargs
+        if request.supersedes_itself:
+            request.updates = Updates(request)
+            kwargs = {**kwargs, "updates": request.updates}
         request.task = asyncio.create_task(
-            request.procedure(*request.args, **request.kwargs), name=request.identifier
+            request.procedure(*request.args, **kwargs), name=request.identifier
         )
         self.started[request.task] = (request, time.monotonic())
         request.task.add_done_callback(self._cleanup_handler)
@@ -160,13 +198,17 @@ class AsyncTaskManager:
             for cb in request.callbacks:
                 request.task.add_done_callback(self.cb_wrapper(cb))
         self.running_tasks[request.identifier] = request
+        self.client_states.running(self.running_tasks.values())
 
     def _cleanup_handler(self, fut: asyncio.Task) -> None:
+        # Its own request, read before `_emit_finished` pops it: a request with the
+        # same identifier may already have replaced it in `running_tasks`.
+        request = self.started.get(fut, (None, 0.0))[0]
         self._emit_finished(fut)
         try:
             exception = fut.exception()
             if exception is None:
-                self._report_result(fut)
+                self._report_result(fut, request)
             if exception:
                 logger.error(
                     "Exception occurred in task %s: %s",
@@ -183,7 +225,14 @@ class AsyncTaskManager:
         except Exception:
             raise
         finally:
-            self.running_tasks.pop(fut.get_name(), None)
+            # Only its own entry. A self-cancelling request's replacement is
+            # scheduled before this runs, and an Action that ended on its own (a
+            # hold whose lease ran out) can be replaced by a newer request before
+            # it, too: popping by name would forget the task still running.
+            name = fut.get_name()
+            if request is None or self.running_tasks.get(name) is request:
+                self.running_tasks.pop(name, None)
+            self.client_states.running(self.running_tasks.values())
 
     def _emit_finished(self, fut: asyncio.Task) -> None:
         """
@@ -218,7 +267,7 @@ class AsyncTaskManager:
         except Exception:
             logger.exception("Could not record how task %s ended.", fut.get_name())
 
-    def _report_result(self, fut: asyncio.Task) -> None:
+    def _report_result(self, fut: asyncio.Task, request: ActionRequest | None) -> None:
         """
         Hand a completed procedure's return value back to the DecisionMaker that
         asked for it, through the request's ``result_callbacks``.
@@ -232,10 +281,17 @@ class AsyncTaskManager:
         Callbacks are isolated from each other and from the Session: this runs in a
         done-callback, where a raise has no caller to catch it and would be swallowed
         by the event loop's exception handler instead.
+
+        A superseding Action reports as it runs, through its `Updates`, so its end
+        reports nothing more.
         :param fut: The completed task, named after its request's identifier.
+        :param request: The request the task was scheduled for.
         """
-        request = self.running_tasks.get(fut.get_name())
-        if request is None or not request.result_callbacks:
+        if (
+            request is None
+            or not request.result_callbacks
+            or request.updates is not None
+        ):
             return
         result = fut.result()
         for cb in request.result_callbacks:

@@ -51,11 +51,13 @@ The hot loop, in order. Steps 1–2 run in an Engine, 3–8 in Main Process.
    because some requests are built once and re-sent many times.
 3. `Engine.listener` (a task in Main) receives it and `await queue.put(...)`.
 4. `asyncio.PriorityQueue` — one for the whole Session, highest priority first.
-5. `AsyncTaskManager` disposes of it: cancel-or-raise on a duplicate
-   identifier, then the priority gate (schedule / requeue after 1s / drop and
-   fire callbacks), then cancel the tasks the request names, then
-   `asyncio.create_task(request.procedure(...))`.
-6. The procedure runs in Main. For movement that is `compile_and_send`.
+5. `AsyncTaskManager` disposes of it: on a duplicate identifier, update a
+   running hold in place (a superseding request, below; nothing more happens
+   to it), else cancel-or-raise; then the priority gate (schedule / requeue
+   after 1s / drop and fire callbacks), then cancel the tasks the request
+   names, then `asyncio.create_task(request.procedure(...))`.
+6. The procedure runs in Main. For movement that is `compile_and_send`, or
+   `hold_keys` for a walk held as Desired Keys.
 7. Inside the focus lock: read the Held-Keys Ledger for this handle → compile
    the Movement Plan into an Input Sequence → stream the Steps, recording each
    one to the ledger as it lands.
@@ -71,6 +73,32 @@ Consequences worth knowing before you touch any of it:
 - Cancellation inside `focused_inputs` releases held direction keys. Don't
   reintroduce per-Action cancel callbacks for this.
 
+**Holds.** A walk can also be the **Desired Keys**: a set of direction keys
+that should be down now, kept down by a hold (`hold_keys`, ADR 0002's
+amendment) instead of a compiled script.
+
+- Each reconcile reads the ledger and sends only the differences, in one Step;
+  a set that agrees with the ledger sends nothing. Between reconciles the
+  hold repeats the key owning typematic, at a compiled walk's cadence.
+- The focus lock is taken **per Step**, not for the hold's life, so another
+  Action runs between two Steps. A focus switch releases the hold's keys, and
+  its next Step brings its window back and presses them again.
+- A request sent with `supersedes_itself` and the hold's identifier reaches
+  the running hold through `Updates` (its desired keys and lease) instead of
+  cancelling it: no Step for keys in both sets, no `action.*` record.
+- When the lease runs out, the keys go up (key cause `lease`) and the hold
+  ends. A cancellation releases every direction key (D2); `release_all` and
+  Discord `PAUSE` end the client's holds first (`end_holds`).
+- On every reconcile it calls its request's `result_callbacks` with a
+  `HoldReport`: the direction keys held since the last one, and for how long.
+
+**The client state** is the way back, Main → Engine
+(`botting/core/client_state.py`): per client, a `metadata` entry
+`client_state/<ign>` with the highest priority among the Actions running for
+it and its facing (the last `left`/`right` keydown delivered, kept by the
+ledger). Main writes it only when it changes; an Engine reads it with
+`read_client_state`.
+
 ## The control plane
 
 A Discord message is parsed once, in Main, by `BaseParser.parse_message()`, and
@@ -82,7 +110,8 @@ then goes one of two ways:
 
 `PAUSE` reaches `Bot.pause()`, which takes a Pause held by the user on every
 DecisionMaker (the Supervisor cancels their loops) and sends a high-priority
-`ActionRequest` back to Main to release the movement keys. `RESUME` reaches
+`ActionRequest` back to Main to end the client's holds and release the
+movement keys. `RESUME` reaches
 `Bot.resume()`, which releases every user-held Pause, those a DecisionMaker
 took with `pause_for_user` included
 (`ChatReplies` stops training on a GM's line until RESUME); a DecisionMaker
@@ -146,10 +175,11 @@ registered in `ignored_keys`, or `_monitor_proxy` will try to service it as one.
 | Assembly, before the start barrier | `botting/core/bot.py` (`start`) |
 | Decide cycle, Correlation IDs, `pause`, `pause_for_user` | `botting/core/decision_maker.py` |
 | Priority, cancellation, `action.*` telemetry | `botting/core/async_task_manager.py` |
-| `ActionRequest`, `ActionWithValidation` | `botting/core/action_data.py` |
+| `ActionRequest`, `Updates` (superseding), `ActionWithValidation` | `botting/core/action_data.py` |
+| The client state (priority holding a client, facing) | `botting/core/client_state.py` |
 | Managed attributes, update thresholds | `botting/core/bot_data.py` |
 | Proxy protocol / namespaced metadata | `botting/core/proxy_factory.py`, `metadata.py` |
-| Focus lock, ledger, `SendInput`, the guard | `botting/controller/inputs/` |
+| Focus lock, ledger, `SendInput`, the guard, `hold_keys` | `botting/controller/inputs/` |
 | Key binds, mouse, high-level input | `botting/controller/high_level.py` |
 | Recorder + both Discord directions | `botting/core/peripherals_process.py`, `botting/communications/` |
 | Buckets, thresholds, dictConfig | `botting/logging_config.py` |

@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Collection, Iterable
 from functools import cached_property
 
-from botting.controller import release_keys
+from botting.controller import end_holds, release_keys
 
 from .action_data import ActionRequest
 from .bot_data import BotData
@@ -226,8 +226,10 @@ class Bot(ABC):
     @staticmethod
     async def _release_movement_keys(handle: int) -> None:
         """
-        Called in Main Process as an ActionRequest procedure.
+        Called in Main Process as an ActionRequest procedure. The holds on the
+        client end first, so none presses its keys again.
         """
+        end_holds(handle)
         release_keys(["left", "up", "down", "right"], handle)
 
     def resume(self) -> None:
