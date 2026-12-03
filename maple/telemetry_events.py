@@ -87,6 +87,11 @@ COMBAT_MOBS_HIT: Final = "combat.mobs_hit"
 #: attack's swings but not their overlap, its reach: the mob may have been hit,
 #: and wasn't counted (spec #631 D12). At most once a second (#638).
 COMBAT_PARTIAL_REACH: Final = "combat.partial_reach"
+#: A decision detected the mobs on its frame and cast nothing: how many it found
+#: (none included), and when the frame was captured (#699). With
+#: ``combat.mobs_hit``'s ``frame_at``, it bounds how long a mob was in reach
+#: before its attack.
+COMBAT_LOOKED: Final = "combat.looked"
 #: retired: never emitted since #631
 COMBAT_TELECAST: Final = "combat.telecast"
 #: retired: never emitted since #631
@@ -287,13 +292,25 @@ class MobsHitPayload(FeetAnchor):
     """
     ``combat.mobs_hit``: how many mobs, and which way the cast faces; since
     #638, the attack cast and each counted mob's box from the feet; since #640,
-    the ``FeetAnchor`` fields.
+    the ``FeetAnchor`` fields; since #699, ``frame_at``.
     """
 
     mob_count: int
     direction: str | None
     attack: str
     mobs: list[MobOffset]
+    #: The decision's frame's ``captured_at`` (``time.monotonic()``, seconds):
+    #: the clock of ``key.down``'s ``t``.
+    frame_at: float
+
+
+class LookedPayload(TypedDict):
+    """``combat.looked``: when the frame was captured, and how many mobs it held."""
+
+    #: The frame's ``captured_at`` (``time.monotonic()``, seconds).
+    frame_at: float
+    #: How many mobs the detection found on it.
+    mobs: int
 
 
 class PartialReachPayload(FeetAnchor):
@@ -418,6 +435,12 @@ class PlanStartedPayload(TypedDict):
     through the minimap transform (the marker's pixel, as the minimap reads
     it).
 
+    Since #699, ``from_*`` is the position read the Path was really planned
+    from, and ``read_at`` the capture time (``time.monotonic()``, seconds) of
+    that read's frame. Before it, ``from_*`` was the last position read when
+    the plan was sent, which could be a read newer than the Path's, and there
+    was no ``read_at``.
+
     ``transitions`` is one entry per component, in order (#12): ``{"narrow",
     "edge_departure", "grabs_rope", "start", "end"}``, the precision flags the
     Plan was built with and the transition's virtual take-off and landing
@@ -437,6 +460,7 @@ class PlanStartedPayload(TypedDict):
     from_vy: float
     target_vx: float
     target_vy: float
+    read_at: float
 
 
 class TargetReachedPayload(TypedDict):
@@ -592,15 +616,18 @@ def plan_started_payload(
     virtual_position: Sequence[Any],
     virtual_target: Sequence[Any],
     scale: float,
+    read_at: float,
 ) -> PlanStartedPayload:
     """
     :param movements: ``_MovementComponent``s, each with ``movement_type`` and
         ``length`` (virtual px).
-    :param position: The character's position, canvas px.
+    :param position: The position the Path was planned from, canvas px.
     :param target: The target, canvas px.
     :param virtual_position: The virtual position the Path was planned from.
     :param virtual_target: The virtual target it was planned to.
     :param scale: Virtual px per canvas px, for ``components``' lengths.
+    :param read_at: When the frame of the read the Path was planned from was
+        captured (``time.monotonic()``).
     """
     movements_list = list(movements)
     moves = [
@@ -626,6 +653,7 @@ def plan_started_payload(
         "from_vy": round(float(virtual_position[1]), 1),
         "target_vx": round(float(virtual_target[0]), 1),
         "target_vy": round(float(virtual_target[1]), 1),
+        "read_at": float(read_at),
     }
 
 

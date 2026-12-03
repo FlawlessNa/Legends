@@ -7,7 +7,14 @@ import threading
 import time
 import uuid
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import AbstractAsyncContextManager
 from typing import Any, ClassVar, NamedTuple
 
@@ -17,9 +24,11 @@ from botting.telemetry_events import (
     DATA_CLAIMED,
     DATA_RELEASED,
     DECISION_CRASHED,
+    DECISION_CYCLE,
     DECISION_PAUSED,
     DECISION_RESUMED,
     DecisionCrashedPayload,
+    DecisionCyclePayload,
 )
 
 from .action_data import ActionRequest, ActionWithValidation
@@ -135,6 +144,9 @@ class DecisionMaker(ABC):
         # Set by the base class only - subclasses never assign it. None until the
         # first _decide().
         self.correlation_id: str | None = None
+        #: The decisions in flight, by Correlation ID: whether each has sent an
+        #: Action yet. Kept by the decision loop for `decision.cycle`.
+        self._cycles: dict[str, bool] = {}
 
         # Logger name this DecisionMaker's Telemetry Records are attributed to,
         # following whichever convention its own module follows. Getting this
@@ -336,6 +348,8 @@ class DecisionMaker(ABC):
             sends once that call is over. ``None`` stamps the call in flight.
         """
         request.correlation_id = correlation_id or self.correlation_id
+        if request.correlation_id in self._cycles:
+            self._cycles[request.correlation_id] = True
         self.pipe.send(request)
 
     def emit(
@@ -504,15 +518,17 @@ class DecisionMaker(ABC):
         DecisionMaker that owns more than one loop runs them all on the same
         machinery rather than reimplementing it - each loop mints its own
         Correlation IDs and reports under its own name.
+
+        Each decision that returns or raises is recorded as `decision.cycle`
+        (#699); a cancelled one is not.
         :param name: The task name this loop logs under.
         :param decide: One decision.
         """
         logger.info("%s has been enabled.", name)
         try:
             while True:
-                self.correlation_id = str(uuid.uuid4())
-                started = time.monotonic()
-                await decide()
+                with self._timed_decision() as started:
+                    await decide()
                 if self._throttle:
                     await asyncio.sleep(
                         max(0.0, self._throttle - (time.monotonic() - started))
@@ -525,6 +541,37 @@ class DecisionMaker(ABC):
         except BaseException as e:
             logger.error("Exception occurred in %s: %s.", name, e)
             raise
+
+    @contextlib.contextmanager
+    def _timed_decision(self) -> Iterator[float]:
+        """
+        One decision: mints its Correlation ID, yields when it started
+        (`time.monotonic()`), and emits `decision.cycle` once the block returns
+        or raises. A cancelled decision emits nothing: it did not end, it was
+        stopped.
+        """
+        correlation_id = str(uuid.uuid4())
+        self.correlation_id = correlation_id
+        self._cycles[correlation_id] = False
+        started = time.monotonic()
+        try:
+            yield started
+        except asyncio.CancelledError:
+            self._cycles.pop(correlation_id, None)
+            raise
+        except BaseException:
+            self._decision_ended(correlation_id, started)
+            raise
+        self._decision_ended(correlation_id, started)
+
+    def _decision_ended(self, correlation_id: str, started: float) -> None:
+        payload: DecisionCyclePayload = {
+            "decision_maker": type(self).__name__,
+            "started": started,
+            "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
+            "sent": self._cycles.pop(correlation_id, False),
+        }
+        self.emit(DECISION_CYCLE, payload, correlation_id=correlation_id)
 
     def _report_crash(self, name: str, error: Exception) -> None:
         """

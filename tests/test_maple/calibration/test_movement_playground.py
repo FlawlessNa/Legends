@@ -426,6 +426,8 @@ def harness(tmp_path: Path) -> _Runner:
     self.metadata = {"session_dir": str(tmp_path)}
     self.lock = threading.Lock()
     self.correlation_id = "cid-0"
+    self._cycles = {}
+    self._logger_name = __name__
     self._setup(link, sink, tolerance=16.0, budget=60.0, series=2, rng=random.Random(0))
 
     def virtual() -> Reading[VirtualPosition]:

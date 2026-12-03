@@ -118,8 +118,8 @@ class PathingProvider(Provider):
         self._teleport = True
         #: The graphs every handler of this Bot plans on, one per teleport setting.
         self._graphs: dict[bool, FootholdGraphs] = {}
-        #: When the frame the current Path was planned from was captured.
-        self._path_read_at: float | None = None
+        #: The current Path, with the read it was planned from: None before one.
+        self._planned: PlannedPath | None = None
 
     def setup(self) -> None:
         self._warn_of_a_teleport_with_no_cast_time()
@@ -237,9 +237,17 @@ class PathingProvider(Provider):
             always_release=self.read(ALWAYS_RELEASE_KEYS),
             walk_acceleration=physics.walk_acceleration,
             walk_deceleration=physics.walk_deceleration,
-            read_at=self._path_read_at if lead else None,
+            read_at=self._planned.read_at if lead and self._planned else None,
             correlation_id=correlation_id,
         )
+
+    def planned_from(self) -> PlannedPath | None:
+        """
+        The current Path with the position it was planned from and its frame's
+        capture time; None before any Path is planned. Reads nothing: what the
+        Path was planned from, not the position now (#699).
+        """
+        return self._planned
 
     def reachable_platforms(self) -> tuple[Platform, ...] | None:
         """
@@ -364,9 +372,10 @@ class PathingProvider(Provider):
         )
         if planned is None:
             return None
-        # The frame the Path starts from: the compile leads the plan by how far
-        # the character has walked since (`compiler`).
-        self._path_read_at = planned.read_at
+        # The read the Path starts from: the compile leads the plan by how far
+        # the character has walked since its frame (`compiler`), and
+        # `movement.plan_started` records it (`planned_from`).
+        self._planned = planned
         return planned.path
 
     def _plan_movements(self) -> MovementPlan:
@@ -399,6 +408,8 @@ class PlannedPath(NamedTuple):
     #: When the frame the Path starts from was captured: a compile leads the
     #: plan by how far the character has walked since.
     read_at: float
+    #: The virtual position the Path starts from: the read's.
+    start: tuple[float, float]
 
 
 def plan_path(
@@ -431,14 +442,15 @@ def plan_path(
         logger.debug("No Path: the foothold graph of the current stats builds.")
         return None
     end = target()
+    start = (float(reading.value.x), float(reading.value.y))
     path = handler.compute_path(
-        (float(reading.value.x), float(reading.value.y)),
+        start,
         (float(end[0]), float(end[1])),
         planned_with,
         graph=graph,
         resolution=read_resolution(reading.value, world_map),
     )
-    return PlannedPath(path, reading.frame_time)
+    return PlannedPath(path, reading.frame_time, start)
 
 
 def actionable(plan: MovementPlan | None) -> bool:

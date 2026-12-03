@@ -139,6 +139,7 @@ registered in `ignored_keys`, or `_monitor_proxy` will try to service it as one.
 | --- | --- |
 | Session setup, teardown, proxy monitor | `botting/core/session_manager.py` |
 | Engine child loop + Main-side listener | `botting/core/engine.py` |
+| `engine.loop_lag` probe | `botting/core/loop_lag.py` |
 | Bot lifecycle, Discord pause/resume | `botting/core/bot.py` |
 | Decision loops, Pauses, restarts | `botting/core/supervisor.py` |
 | Data Keys, Providers, assembly order | `botting/core/data_keys.py` |

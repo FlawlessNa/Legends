@@ -384,6 +384,20 @@ def _pathing(
     )
 
 
+def test_the_path_keeps_the_read_it_was_planned_from() -> None:
+    """`planned_from` (#699): the Path's start and its frame's capture time."""
+    planner = _planner("jump_gap", (100.0, 0.0), (300.0, 0.0))
+
+    path = planner.data.path
+    planned = planner.planned_from()
+
+    assert planned is not None
+    assert planned.path is path
+    assert planned.start == (100.0, 0.0)
+    assert planned.read_at == 0.0
+    assert planner.compiler(None).keywords["read_at"] == planned.read_at
+
+
 def test_the_target_is_planned_to_as_it_is_in_virtual_px() -> None:
     """The rotation's targets are virtual since #398: no conversion on the way."""
     planner = _planner("jump_gap", (100.0, 0.0), (600.0, 0.0))

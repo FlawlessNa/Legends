@@ -6,6 +6,7 @@ Contains methods for reading text, detecting colors or images in the game window
 import functools
 import logging
 import os
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from types import ModuleType
@@ -19,6 +20,8 @@ from numpy import dtype, generic, ndarray
 from ultralytics import YOLO
 from ultralytics.engine.results import Results
 
+from botting.telemetry import emit_event
+from botting.telemetry_events import DETECTION_PASS, DetectionPassPayload
 from botting.utilities import Box, find_image, group_rectangles, take_screenshot
 from paths import ROOT
 
@@ -376,14 +379,21 @@ class InGameDetectionVisuals(InGameBaseVisuals, ABC):
         Run the detection model on the image, and cache the result. Nothing is
         drawn: `last_plot` gives the last result drawn, for whoever shows it
         (`maple`'s live view, #693).
+
+        Each call emits `detection.pass` (#699): a cache hit, or the model run's
+        time, measured around the call that already returns the result, with no
+        device synchronisation added.
         # TODO - Try to reduce iou for less overlapping.
         """
         threshold = threshold or cls.DEFAULT_THRESHOLD
         hashed_args = hash((image.tobytes(), threshold))
-        if InGameDetectionVisuals._arg_cache[cache_id] != hashed_args:
+        cached = InGameDetectionVisuals._arg_cache[cache_id] == hashed_args
+        elapsed_ms: float | None = None
+        if not cached:
             assert cls.detection_model is not None, (
                 f"{cls.__name__} has no detection model to run."
             )
+            started = time.perf_counter()
             res_list = list(
                 cls.detection_model(
                     image,
@@ -392,6 +402,7 @@ class InGameDetectionVisuals(InGameBaseVisuals, ABC):
                     iou=0.3,
                 )
             )
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
             assert len(res_list) == 1, (
                 f"Expected only one YOLO detection result, got {len(res_list)}."
             )
@@ -401,6 +412,14 @@ class InGameDetectionVisuals(InGameBaseVisuals, ABC):
             )
             InGameDetectionVisuals._prediction_cache[cache_id] = result
             InGameDetectionVisuals._arg_cache[cache_id] = hashed_args
+        detected: DetectionPassPayload = {
+            "model": cls.__name__,
+            "width": int(image.shape[1]),
+            "height": int(image.shape[0]),
+            "cached": cached,
+            "elapsed_ms": elapsed_ms,
+        }
+        emit_event(None, DETECTION_PASS, detected, logger_name=__name__)
         return InGameDetectionVisuals._prediction_cache[cache_id]
 
     @classmethod

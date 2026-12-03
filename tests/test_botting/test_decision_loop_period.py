@@ -29,6 +29,22 @@ class Clock:
         self.now += seconds
 
 
+class _Maker(DecisionMaker):
+    """A DecisionMaker built without a Session, whose records go nowhere."""
+
+    @classmethod
+    def sessionless(cls, throttle: float) -> _Maker:
+        maker = object.__new__(cls)
+        maker._throttle = throttle
+        maker.correlation_id = None
+        maker._cycles = {}
+        maker.emit = lambda *args, **kwargs: None  # type: ignore[method-assign]
+        return maker
+
+    async def _decide(self) -> None:
+        pass
+
+
 def run_three_decisions(
     mocker: MockerFixture, clock: Clock, throttle: float, took: float
 ) -> None:
@@ -43,8 +59,8 @@ def run_three_decisions(
         if len(clock.starts) == 3:
             raise asyncio.CancelledError
 
-    maker = SimpleNamespace(_throttle=throttle, correlation_id="")
-    asyncio.run(DecisionMaker._decision_loop(maker, "loop", decide))  # type: ignore[arg-type]
+    maker = _Maker.sessionless(throttle)
+    asyncio.run(maker._decision_loop("loop", decide))
 
 
 def test_a_decision_starts_one_throttle_after_the_last_started(

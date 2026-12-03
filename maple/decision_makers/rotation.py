@@ -122,14 +122,18 @@ class Rotation(DecisionMaker):
         `read` can re-run a thresholded update function (a fresh minimap read)
         on the send path, which would delay the Action and could run recovery
         from inside telemetry. The cache is also what the Plan was computed from.
+
+        The start is the read the Path was planned from (`planned_from`), with
+        its frame's capture time, not `POSITION`'s last read: a newer read than
+        the Path's would log a start the Path never left from (#699).
         """
-        reading = self.peek(POSITION)
+        planned = self._pathing.planned_from()
         target = self.peek(DESTINATION)
         transform = self._world_map().minimap
-        if reading is None or reading.value is None or target is None:
+        if planned is None or target is None:
             return
         assert transform is not None
-        virtual_position = (reading.value.x, reading.value.y)
+        virtual_position = planned.start
         # The target is virtual (#398); the canvas fields are where the minimap
         # draws the marker for it, from the one read above, so `target_*` and
         # `target_v*` can't describe two targets.
@@ -143,6 +147,7 @@ class Rotation(DecisionMaker):
                 virtual_position=virtual_position,
                 virtual_target=virtual_target,
                 scale=transform.scale,
+                read_at=planned.read_at,
             ),
         )
 

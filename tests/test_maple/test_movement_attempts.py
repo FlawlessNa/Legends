@@ -73,6 +73,7 @@ class Stream:
                 virtual_position=origin,
                 virtual_target=(0, 0),
                 scale=16,
+                read_at=self.t,
             )
         )
         if legacy:
@@ -384,6 +385,7 @@ def test_plan_started_transitions_carry_flags_and_virtual_points() -> None:
         virtual_position=(0, 0),
         virtual_target=(1, 1),
         scale=16,
+        read_at=0.0,
     )
 
     assert payload["transitions"] == [

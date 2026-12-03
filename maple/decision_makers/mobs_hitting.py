@@ -24,9 +24,11 @@ from maple.screen.minimap import MINIMAP
 from maple.screen.name_tag import NAME_TAGS
 from maple.screen.position.camera import play_area_size
 from maple.telemetry_events import (
+    COMBAT_LOOKED,
     COMBAT_MOBS_HIT,
     COMBAT_PARTIAL_REACH,
     FeetAnchor,
+    LookedPayload,
     MobOffset,
     MobsHitPayload,
     PartialReachPayload,
@@ -270,6 +272,10 @@ class MobsHitting(DecisionMaker):
         Waits for the gate and skips a rope or a ladder. Then, on one frame,
         detects the mobs once and casts the first attack with at least its
         `min_mobs` in reach on a side, facing as `facing` says.
+
+        A cast is recorded as `combat.mobs_hit`; a decision that detected and
+        cast nothing as `combat.looked`. Both carry the frame's capture time,
+        which the attack's `key.down` is measured from (#699).
         """
         await self.gate.enter()
         if self._currently_on_ladder():
@@ -297,11 +303,17 @@ class MobsHitting(DecisionMaker):
                         "direction": choice.direction,
                         "attack": choice.attack.skill.name,
                         "mobs": [_offset(where, mob) for mob in choice.mobs],
+                        "frame_at": frame.captured_at,
                         **_anchor(where, frame.origin),
                     }
                     self.emit(COMBAT_MOBS_HIT, hit)
                     self.send(self._hit_mobs(choice.attack, choice.direction))
                     return
+                looked: LookedPayload = {
+                    "frame_at": frame.captured_at,
+                    "mobs": len(mobs),
+                }
+                self.emit(COMBAT_LOOKED, looked)
                 self._report_partial(mobs, where, frame.origin)
         await self.gate.leave()
 
