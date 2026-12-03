@@ -26,6 +26,7 @@ from botting.utilities import install_loop_diagnostics
 
 from .async_task_manager import AsyncTaskManager
 from .bot import Bot
+from .client_state import ClientStates
 from .engine import Engine
 from .peripherals_process import PeripheralsProcess
 
@@ -204,6 +205,7 @@ class SessionManager:
             # while the engine annotates every pipe as Connection; the fix belongs
             # to those signatures, outside this file.
             discord_pipe=self.peripherals.pipe_main_proc,  # pyright: ignore[reportArgumentType]
+            client_states=ClientStates(self.metadata),
         )
 
         # One Session, one directory - text logs and telemetry alike (made above).
@@ -339,6 +341,8 @@ class SessionManager:
                 _attempt(
                     f"release the keys of {bot.ign}", partial(self._release_keys, bot)
                 )
+            # The client states are not published past the Session.
+            HeldKeysLedger.watch_facing(None)
 
         if exc_val is not None:
             # Normally, each Engine should handle their own clean-up.
@@ -369,6 +373,23 @@ class SessionManager:
             logger.warning("Keys not released for %s: %s", bot.ign, exc)
             return
         release_all(handle)
+
+    def _publish_client_states(self, bots: Iterable[Bot]) -> None:
+        """
+        Publish each Bot's client state (`client_state`) before any Engine starts,
+        and have the Held-Keys Ledger tell it each change of facing.
+        """
+        client_states = self.task_manager.client_states
+        for bot in bots:
+            try:
+                handle: int | None = bot.find_handle()
+            except (WindowNotFound, MultipleWindows) as exc:
+                # The Engine refuses to start without its window; until then,
+                # its priority is still published.
+                logger.warning("No facing is published for %s: %s", bot.ign, exc)
+                handle = None
+            client_states.register(bot.ign, handle)
+        HeldKeysLedger.watch_facing(client_states.faced)
 
     def _record_stop_reason(self, reason: str) -> None:
         """Keep a stop request's reason for ``session.ended``."""
@@ -414,6 +435,7 @@ class SessionManager:
         self.barrier = self.process_manager.Barrier(
             sum(len(group) for group in grouped_bots)
         )
+        self._publish_client_states(bot for group in grouped_bots for bot in group)
         for group in grouped_bots:
             self.bots.extend(group)
             engine_side, listener_side = multiprocessing.Pipe()
