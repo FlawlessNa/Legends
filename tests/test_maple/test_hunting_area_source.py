@@ -37,9 +37,10 @@ from maple.decision_makers.providers.sources.hunting_area import (
     best_spot,
     fires,
     reaches,
+    spots,
 )
 from maple.model.characters.reach import Reach, armed
-from maple.model.world import HuntingArea, MinimapTransform, Stretch
+from maple.model.world import HuntingArea, MinimapTransform, Stretch, WorldMap
 from maple.model.world.hunting_area import on_stretches
 from maple.screen.position import Camera, PositionSource, VirtualPosition
 from maple.telemetry_events import (
@@ -47,7 +48,7 @@ from maple.telemetry_events import (
     ROTATION_DESTINATION_PICKED,
 )
 from tests.test_maple.serving import attack, destination, override
-from tests.test_maple.test_hunting_area import fixture_map, platform
+from tests.test_maple.test_hunting_area import chain, fixture_map, platform
 from tests.test_maple.test_reach import CATALOGUE, POWER_STRIKE, SLASH_BLAST, SWORD
 
 type Point = tuple[float, float]
@@ -66,6 +67,29 @@ CLIENT = (1000, 600)
 LOW_VIEW = Camera(0, -300, 1.0, 2.0, CLIENT)
 #: 100 virtual px each side of the feet, 100 above and 50 below; 2 mobs.
 ATTACKS = (attack(2),)
+
+#: Three Platforms as `test1` holds them on map 10003061 in the run of #701: y
+#: -167 from x 90 to 474, -47 from -180 to 245, and 73 from -90 to 425.
+SUBWAY = replace(
+    fixture_map(
+        footholds=chain(1, (90, -167), (474, -167))
+        + chain(10, (-180, -47), (245, -47))
+        + chain(20, (-90, 73), (425, 73))
+    ),
+    minimap=MinimapTransform((500, 1500), 4),
+)
+TEST1 = HuntingArea(-214, -248, 474, 180, "test1")
+#: Shows x -400 to 600 and y -400 to 200: all of `TEST1`.
+TEST1_VIEW = Camera(-400, -400, 1.0, 2.0, CLIENT)
+#: Power Strike's and Slash Blast's reach in that run: 47 to 75 px in front of
+#: the feet, 16 to 30 px above them, one-sided.
+RUN_REACH = Reach(-75, -30, -47, -16)
+RUN_ATTACKS = (
+    attack(3, RUN_REACH, "Slash Blast"),
+    attack(1, RUN_REACH, "Power Strike"),
+)
+#: A Bubbling's body (`MobBody(-31, -66, 26, 0)`): about 28 px each side, 66 tall.
+BUBBLING = (28, 66)
 
 
 class Clock:
@@ -90,10 +114,18 @@ class Scene:
         camera: Camera | None = LOW_VIEW,
         mobs: Sequence[Point] = (),
         attacks: tuple[Attack, ...] = ATTACKS,
+        world: WorldMap = WORLD,
+        area: HuntingArea = AREA,
+        body: tuple[int, int] = (5, 20),
     ) -> None:
+        """
+        :param body: Each mob's box on the client: how far each side of its
+            feet, and how tall.
+        """
         self.here = here
         self.camera = camera
         self.mobs = list(mobs)
+        self.body = body
         self.clock = Clock()
         self.looks = 0
         self.emitted: list[tuple[str, Any]] = []
@@ -107,15 +139,15 @@ class Scene:
         monkeypatch.setattr(module, "get_mobs_positions_in_img", self._detect)
         image = Frame(np.zeros((600, 1000, 3), np.uint8), CLIENT, 0.0, True, True)
         self.provider = destination(
-            WORLD,
+            world,
             self._position,
             data=BotData("T", clock=self.clock),
             frame=lambda: image,
             position_fusion=self,  # its `camera`
             handle=1,
             rotation="hunting_area",
-            area=AREA,
-            stretches=STRETCHES,
+            area=area,
+            stretches=area.stretches(world),
             presence=NOBODY,
             attacks=attacks,
         )
@@ -135,11 +167,12 @@ class Scene:
         self.looks += 1
         camera = self.camera
         assert camera is not None, "no look finds mobs without a Camera"
+        half, height = self.body
         return [
             (
-                round(x - camera.x) - 5,
-                round(y - camera.y) - 20,
-                round(x - camera.x) + 5,
+                round(x - camera.x) - half,
+                round(y - camera.y) - height,
+                round(x - camera.x) + half,
                 round(y - camera.y),
             )
             for x, y in self.mobs
@@ -240,6 +273,63 @@ def test_mobs_outside_the_rectangle_are_not_counted(scene: Any) -> None:  # noqa
     assert found.picked()[0]["why"] == "look_around"
 
 
+def test_a_lone_mob_on_another_stretch_is_headed_for_where_the_reach_covers_it(
+    scene: Any,  # noqa: ANN401
+) -> None:
+    """
+    #701: the reach starts 47 px in front of the feet, and a Bubbling is 28 px
+    each side of its own: from right under it, no attack reached it, and no
+    pick was `mobs` in the whole run.
+    """
+    found = scene(
+        world=SUBWAY,
+        area=TEST1,
+        here=(218.0, 73.0),
+        camera=TEST1_VIEW,
+        mobs=[(300.0, -167.0)],
+        attacks=RUN_ATTACKS,
+        body=BUBBLING,
+    )
+
+    spot = found.next()
+
+    # Facing right, 61 px to its left, the reach is centred on it: the nearer
+    # of its two such spots, on its stretch.
+    assert spot == (239.0, -167.0)
+    assert found.picked() == [{"x": 239.0, "y": -167.0, "why": "mobs", "mobs": 1}]
+    mob = (272.0, -233.0, 328.0, -167.0)
+    assert fires(spot, [mob], RUN_ATTACKS, scale=(1.0, 1.0)) == (1, 1)
+    # Arrived a few px off, Power Strike still fires: it stands there, and no
+    # walk is planned (#689).
+    found.move((245.0, -167.0))
+    assert found.next() == (245.0, -167.0)
+    assert len(found.picked()) == 1
+
+
+def test_looking_around_an_area_all_on_screen_goes_to_every_stretch(
+    scene: Any,  # noqa: ANN401
+) -> None:
+    """
+    #701: every cell seen on every refresh, so every cell ties; the nearest
+    other cell was always on the character's own stretch, and it walked back
+    and forth on it for the whole run.
+    """
+    found = scene(world=SUBWAY, area=TEST1, here=(218.0, 73.0), camera=TEST1_VIEW)
+    stretches = found.provider.data.read(AREA_STRETCHES)
+    assert stretches is not None
+    assert len(stretches) == 3
+
+    heights = []
+    for _ in range(len(stretches) + 1):
+        found.clock.now += 1.0
+        picked = found.next()
+        heights.append(picked[1])
+        found.move(picked)
+
+    assert set(heights) == {-167.0, -47.0, 73.0}
+    assert {p["why"] for p in found.picked()} == {"look_around"}
+
+
 def test_with_no_attack_firing_anywhere_it_looks_around(scene: Any) -> None:  # noqa: ANN401
     # One mob on each side: no spot reaches two.
     found = scene(mobs=[(200.0, 0.0), (800.0, 0.0)])
@@ -252,7 +342,7 @@ def test_with_no_attack_firing_anywhere_it_looks_around(scene: Any) -> None:  # 
     ]
 
 
-def test_looking_around_takes_the_cell_seen_least_recently_the_nearest_on_a_tie(
+def test_looking_around_takes_the_cell_seen_least_recently_then_on_another_stretch(
     scene: Any,  # noqa: ANN401
 ) -> None:
     def view(x: float, y: float, width: int = 1000) -> Camera:
@@ -268,42 +358,48 @@ def test_looking_around_takes_the_cell_seen_least_recently_the_nearest_on_a_tie(
         found.camera = camera
         assert found.next() == pytest.approx((71.4, 0.0), abs=0.1)
 
-    # At 3 s it arrives, and sees the cell it is in: of the cells never seen, the
-    # nearest is the next flat one.
+    # At 3 s it arrives, and sees the cell it is in. Never seen: the flat cells
+    # at 214 and 357, and the high ones from 643. It has never been on the high
+    # Platform: the nearest of those, though the flat ones are nearer (#701).
     found.clock.now = 3.0
     found.camera = view(-100, -300, width=300)
     found.move((71.4, 0.0))
-    assert found.next() == pytest.approx((214.3, 0.0), abs=0.1)
-    # At 4 s, there, it sees up to x 400: the high cells from 643 are left.
-    found.clock.now = 4.0
-    found.camera = view(100, -300, width=300)
-    found.move((214.3, 0.0))
     assert found.next() == pytest.approx((642.9, -1000.0), abs=0.1)
-    # At 5 s, there, it sees the high cells from 500: every cell is seen, and
-    # the flat ones from 500, at 1 s, were the least recently, though the high
-    # ones up to 357, at 2 s, are nearer.
-    found.clock.now = 5.0
+    # At 4 s, there, it sees the high cells from 500: the flat ones at 214 and
+    # 357 are left, and 357 is the nearer.
+    found.clock.now = 4.0
     found.camera = view(500, -1300)
     found.move((642.9, -1000.0))
-    assert found.next() == pytest.approx((642.9, 0.0), abs=0.1)
+    assert found.next() == pytest.approx((357.1, 0.0), abs=0.1)
+    # At 5 s, there, it sees up to x 400: every cell is seen, and the flat ones
+    # from 500, at 1 s, were the least recently, though the high ones up to
+    # 357, at 2 s, are as near.
+    found.clock.now = 5.0
+    found.camera = view(100, -300, width=300)
+    found.move((357.1, 0.0))
+    assert found.next() == pytest.approx((500.0, 0.0), abs=0.1)
     assert {p["why"] for p in found.picked()} == {"look_around"}
 
 
 def test_a_cell_is_seen_when_its_middle_is_in_the_play_area_with_a_camera(
     scene: Any,  # noqa: ANN401
 ) -> None:
-    # The flat Platform's cells up to x 500 on screen; the high one's not.
+    # The flat Platform's cells up to x 500 on screen; only it is kept to.
     found = scene(here=(100.0, 0.0), camera=replace(LOW_VIEW, x=-500))
+    found.keep_to(STRETCHES[:1])
 
-    # Unseen: the flat cells from 643, and the high ones, farther.
+    # Unseen: the flat cells from 643.
     assert found.next() == pytest.approx((643, 0.0), abs=1)
 
 
 def test_the_first_destination_before_anything_is_seen_is_the_nearest_other_cell(
     scene: Any,  # noqa: ANN401
 ) -> None:
-    # In the cell from 286 to 429: the nearest other one is at 500 (#689).
+    # In the cell from 286 to 429: the nearest other one is at 500 (#689). Kept
+    # to the flat Platform, which it is on: with the high one, that would be
+    # the one picked (#701).
     found = scene(here=(360.0, 0.0), camera=None)
+    found.keep_to(STRETCHES[:1])
 
     assert found.next() == pytest.approx((500.0, 0.0), abs=0.01)
 
@@ -686,8 +782,9 @@ def test_the_best_spot_prefers_where_slash_blast_fires_over_where_only_power_str
     # reached by Power Strike alone.
     found = best_spot((flat,), group + lone, SWORDSMAN, here=(620.0, 0.0), scale=ONE)
 
-    # From 300 or 360 a cast reaches all three: 360 is the nearer to 620.
-    assert found == ((360.0, 0.0), 3)
+    # From 377.5, the reach facing left is centred on the middle mob, and
+    # reaches all three: the nearest such spot to 620.
+    assert found == ((377.5, 0.0), 3)
 
 
 def test_the_best_spot_still_picks_a_lone_mob_when_no_group_exists() -> None:
@@ -695,7 +792,29 @@ def test_the_best_spot_still_picks_a_lone_mob_when_no_group_exists() -> None:
 
     found = best_spot((flat,), [box(600.0)], SWORDSMAN, here=(100.0, 0.0), scale=ONE)
 
-    assert found == ((600.0, 0.0), 1)
+    # From 552.5, the reach facing right is centred on it: the nearer side.
+    assert found == ((552.5, 0.0), 1)
+
+
+def test_the_spots_tried_are_under_the_mob_and_where_each_reach_is_centred_on_it() -> (
+    None
+):
+    flat = STRETCHES[0]
+    # A two-sided reach is centred on the feet; Power Strike's, 22 to 73 px in
+    # front of them, 47.5 px to either side.
+    attacks = (attack(1), POWER_STRIKE_1)
+
+    assert spots(flat, box(600.0), attacks) == [
+        (600.0, 0.0),
+        (647.5, 0.0),
+        (552.5, 0.0),
+    ]
+    # Cut at the stretch's ends, each once.
+    assert spots(flat, box(990.0), attacks) == [
+        (990.0, 0.0),
+        (1000.0, 0.0),
+        (942.5, 0.0),
+    ]
 
 
 def test_a_spot_no_attack_fires_at_is_not_picked() -> None:
