@@ -98,6 +98,7 @@ class _Monitor:
         position_valid: bool = True,
         on_expected_minimap: bool = True,
         alive: bool = True,
+        at_target: bool = False,
     ) -> Reaction | None:
         """One decision cycle, `dt` seconds after the last."""
         self.now += dt
@@ -113,6 +114,7 @@ class _Monitor:
             position_valid=position_valid,
             on_expected_minimap=on_expected_minimap,
             alive=alive,
+            at_target=at_target,
         )
 
     def run(self, cycles: int, **kwargs: object) -> Reaction | None:
@@ -309,6 +311,23 @@ def test_an_unplannable_loop_is_judged_even_though_it_delivers_nothing() -> None
 
     assert reaction is not None
     assert reaction.symptom is Symptom.STALL
+
+
+def test_standing_at_the_target_is_judged_by_no_detector() -> None:
+    """
+    #709: the Pilot stands at its Target's spot with nothing to walk and no
+    Path left, which is the unplannable loop's shape above. Standing there is
+    the Destination source's to judge (it re-scores, or looks around), so the
+    monitor hands it over instead of calling it a Stall.
+    """
+    standing = _Monitor(_thresholds(stall_window=1.0, jitter_bound=1.0))
+
+    reaction = standing.run(
+        20, plan=(), remaining=None, delivered_steps=0, at_target=True
+    )
+
+    assert reaction is None
+    assert standing.types() == []
 
 
 # --- look-alike guards ------------------------------------------------------

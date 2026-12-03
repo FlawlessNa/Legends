@@ -67,6 +67,8 @@
     "ROTATION_AREA_SET": "rotation.area_set",
     "ROTATION_DESTINATION_PICKED": "rotation.destination_picked",
     "DESTINATION_TARGET": "destination.target",
+    "PILOT_KEYS": "pilot.keys",
+    "PILOT_REPLANNED": "pilot.replanned",
     "STATE_SNAPSHOT": "state.snapshot"
   }
 }

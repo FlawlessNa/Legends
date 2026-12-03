@@ -36,7 +36,7 @@ from maple.actions import menus
 from maple.decision_makers import (
     CheckMobsStillSpawn,
     MobsHitting,
-    Rotation,
+    Pilot,
     perception,
 )
 from maple.decision_makers.ensure_still_in_map import CheckStillInMap, map_title
@@ -249,7 +249,7 @@ def test_off_the_map_after_recovering_it_stops_the_same_classes_until_resume(
 
     recovered.assert_called_once_with()
     paused.assert_called_once_with(
-        Rotation,
+        Pilot,
         CheckStillInMap,
         CheckMobsStillSpawn,
         MobsHitting,
@@ -282,7 +282,7 @@ def test_back_on_the_map_after_recovering_it_pauses_nothing(
 def test_the_classes_it_pauses_are_declared() -> None:
     """`pause_for_user` raises on a class `pauses` does not name."""
     assert resolve_pauses([CheckStillInMap])[CheckStillInMap] == {
-        Rotation,
+        Pilot,
         CheckStillInMap,
         CheckMobsStillSpawn,
         MobsHitting,

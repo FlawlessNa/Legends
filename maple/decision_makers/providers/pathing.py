@@ -1,17 +1,21 @@
 """
-The rotation's pathing: the Path from the character's virtual position to
-`DESTINATION` on the map's foothold graph, its Movement Plan, and what that plan
-is compiled with at dispatch.
+The pathing: the Path from the character's virtual position to a target on the
+map's foothold graph, its Movement Plan, and what that plan is compiled with at
+dispatch.
 
 `PathingProvider` serves the `MovementHandler`, the Path, the Movement Plan,
 the Action duration cap and the release flag (#442). It is built once per Bot,
-when a DecisionMaker reads one of its keys (`Rotation`, `TrialRunner`), and
+when a DecisionMaker reads one of its keys (`Pilot`, `TrialRunner`), and
 configured from the profile: `movements_duration` is the cap,
 `disable_teleport` plans and compiles with no teleport skill.
 
-**The target.** A Path is planned to `DESTINATION`, which `DestinationProvider`
-picks on the map's platforms, or whoever claims it serves (`TrialRunner`, whose
-driver owns it).
+**Who plans.** `PATH` and `MOVEMENTS` are refreshed only when asked to. The
+Pilot plans off the loop (`plan`, from the position and the target it gives)
+and makes its plan the one they serve (`serve`, #709), so movement recovery and
+`movement.plan_started` read the Pilot's last plan. A refresh plans to
+`DESTINATION`, which `DestinationProvider` picks on the map's platforms, or
+whoever claims it serves: `TrialRunner`, whose driver owns it, refreshes them
+at each decision.
 
 **An unsure position holds.** When `POSITION` is `UNSURE` (the minimap placed no
 character: its marker unplaced, say), no Path is planned this cycle: the plan is
@@ -50,7 +54,7 @@ from maple.model.characters.maple_skills import MapleSkill
 from maple.model.mechanics import MovementHandler, compile_movements
 from maple.model.mechanics.movement_mechanics_v2 import _MovementComponent
 from maple.model.mechanics.physics import VRPhysics
-from maple.model.navigation import FootholdGraph, FootholdGraphs, Path
+from maple.model.navigation import FootholdGraph, FootholdGraphs, Path, Point
 from maple.model.world import Platform, WorldMap
 from maple.screen.position import PositionSource, VirtualPosition
 
@@ -93,9 +97,6 @@ class PathingProvider(Provider):
         CALIBRATION,
     )
 
-    #: Seconds a Path and a Movement Plan are served before a read plans again.
-    REFRESH = 0.1
-
     def __init__(
         self,
         *args: Any,  # noqa: ANN401 - Provider's own
@@ -129,8 +130,10 @@ class PathingProvider(Provider):
         if handler is not None:
             # Built now, off the loop, so the first Path doesn't wait for it.
             handler.graphs.prepare(self.physics())
-        self.register(PATH, self._plan_path, threshold=self.REFRESH)
-        self.register(MOVEMENTS, self._plan_movements, threshold=self.REFRESH)
+        # Refreshed only when asked to: a read serves the last plan, whoever
+        # made it (`serve`).
+        self.register(PATH, self._plan_path)
+        self.register(MOVEMENTS, self._plan_movements)
         # No compiled Action: nothing is compiled in the Engine. A DecisionMaker
         # decides from `MOVEMENTS` and ships the plan, which Main Process
         # compiles at dispatch against the Held-Keys Ledger (ADR 0002).
@@ -198,8 +201,53 @@ class PathingProvider(Provider):
             calibration=self.read(CALIBRATION),
         )
 
+    def plan(self, start: Reading[VirtualPosition], target: Point) -> Plan | None:
+        """
+        The Path from `start` to `target` and its Movement Plan, on the graph of
+        the current physics, served by nothing until `serve`: for a
+        DecisionMaker that plans in a worker thread (the Pilot). It stores
+        nothing, so the loop may go on reading `PATH` meanwhile.
+        :return: None holds, as a refresh does: no handler on this map, the
+            position unsure, or the graph of the current stats still building.
+            A plan whose Path is None joins nothing to the target.
+        """
+        handler = self.read(MOVEMENT_HANDLER)
+        if handler is None:
+            return None
+        world_map = self.read(WORLD_MAP)
+        assert world_map is not None, "a handler is made only on a known map"
+        planned = plan_path(
+            handler, start, world_map, physics=self.physics, target=lambda: target
+        )
+        if planned is None:
+            return None
+        return Plan(planned, handler.path_into_movements(planned.path))
+
+    def serve(self, plan: Plan) -> None:
+        """
+        Make `plan` the one `PATH`, `MOVEMENTS` and `planned_from` serve: what
+        the Pilot does on the loop once its worker planned it.
+        """
+        self._planned = plan.planned
+        self.store(PATH, plan.planned.path)
+        self.store(MOVEMENTS, plan.movements)
+
+    def movements_of(self, path: Path) -> MovementPlan:
+        """
+        The Movement Plan of `path`, END_OF_MOVEMENT last: for one move of a
+        Path, sent on its own (the Pilot's atomic moves). Empty with no handler.
+        """
+        handler = self.read(MOVEMENT_HANDLER)
+        return () if handler is None else handler.path_into_movements(path)
+
     def compiler(
-        self, correlation_id: str | None, *, lead: bool = True
+        self,
+        correlation_id: str | None,
+        *,
+        lead: bool = True,
+        movements: MovementPlan | None = None,
+        read_at: float | None = None,
+        capped: bool = True,
     ) -> functools.partial:
         """
         The current Movement Plan's compile, its inputs frozen into a picklable
@@ -223,21 +271,29 @@ class PathingProvider(Provider):
         :param lead: Lead the plan by how far the character has walked since
             the frame its Path was planned from. A DecisionMaker that compiles a
             plan another planned passes False: no lead.
+        :param movements: The plan to compile; None compiles `MOVEMENTS`.
+        :param read_at: The capture time of the frame `movements` start from,
+            to lead them by, when it is not the Path's (the Pilot's atomic
+            move, sent from a later Observation than the one it planned on).
+        :param capped: Stop the sequence at the Action duration cap. The
+            Pilot's atomic moves are never cut: False.
         """
+        if read_at is None and lead and self._planned is not None:
+            read_at = self._planned.read_at
         physics = self.physics()
         return functools.partial(
             compile_movements,
-            movements=self.read(MOVEMENTS),
+            movements=self.read(MOVEMENTS) if movements is None else movements,
             handle=self.read(HANDLE),
             ign=self.data.ign,
             speed=physics.walk_speed,
             climb_speed=physics.climb_speed,
             teleport=self._profile_teleport(),
-            total_duration=self.read(ACTION_DURATION),
+            total_duration=self.read(ACTION_DURATION) if capped else None,
             always_release=self.read(ALWAYS_RELEASE_KEYS),
             walk_acceleration=physics.walk_acceleration,
             walk_deceleration=physics.walk_deceleration,
-            read_at=self._planned.read_at if lead and self._planned else None,
+            read_at=read_at if lead else None,
             correlation_id=correlation_id,
         )
 
@@ -400,13 +456,22 @@ ACTION_DURATION: Key[float] = Key("action_duration", PathingProvider)
 #: The map's `MovementHandler`, or None on a map with no minimap: nothing is
 #: planned there. Made again only when asked to (`configure`).
 MOVEMENT_HANDLER: Key[MovementHandler | None] = Key("movement_handler", PathingProvider)
-#: The Path from the character to `DESTINATION`, in virtual px; None holds.
+#: The last Path planned, in virtual px: the Pilot's (`serve`), or a refresh's,
+#: from the character to `DESTINATION`. None holds.
 PATH: Key[Path | None] = Key("path", PathingProvider)
 #: The Movement Plan of `PATH`: its components, END_OF_MOVEMENT last; empty with
 #: no handler.
 MOVEMENTS: Key[MovementPlan] = Key("movements", PathingProvider)
 #: Whether every key still held at the end of a Movement Plan is released.
 ALWAYS_RELEASE_KEYS: Key[bool] = Key("always_release_keys", PathingProvider)
+
+
+class Plan(NamedTuple):
+    """A Path planned from a position read, and its Movement Plan (`plan`)."""
+
+    planned: PlannedPath
+    #: The Movement Plan of `planned.path`, END_OF_MOVEMENT last.
+    movements: MovementPlan
 
 
 class PlannedPath(NamedTuple):

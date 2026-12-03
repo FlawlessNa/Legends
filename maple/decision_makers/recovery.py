@@ -14,8 +14,10 @@ driven by a fed position stream is the half worth putting the thresholds in.
 Engine; the Input Sequence is compiled and sent in Main Process (ADR 0002), so the
 Delivered Prefix is invisible here. `controller.compile_and_send` returns the Step
 count, and `ActionRequest.result_callbacks` carries it back onto a manager Queue that
-this helper drains once per cycle. A cancelled Action reports nothing, which is the
-reading the gate wants: preemption stops the clocks.
+this helper drains once per Observation. A cancelled Action reports nothing, which
+is the reading the gate wants: preemption stops the clocks. The Pilot's hold
+(`hold_keys`) reports on every reconcile, a `HoldReport`: one with a direction key
+held counts as delivered, so a key held against a wall keeps the clocks running.
 """
 
 import asyncio
@@ -28,6 +30,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
 from botting import PARENT_LOG, controller
+from botting.controller import HoldReport
 from botting.core import (
     ActionRequest,
     BotData,
@@ -35,7 +38,7 @@ from botting.core import (
     DiscordRequest,
     Key,
     ProxyFactory,
-    action_name,
+    action_names,
 )
 from botting.screen import Reading
 from maple.actions import priorities
@@ -57,7 +60,6 @@ from .providers import (
     HANDLE,
     MINIMAP_SHOWN,
     MOVEMENTS,
-    PATH,
     POSITION,
     WORLD_MAP,
     DestinationProvider,
@@ -70,9 +72,9 @@ logger = logging.getLogger(f"{PARENT_LOG}.{__name__}")
 #: The DecisionMakers an Escalate stops until a human resumes: the set
 #: `CheckStillInMap` stops when it confirms the character is out of its map,
 #: the established "stop the bot and wait for a human" idiom.
-#: Dotted paths: each of these modules imports the rotation, which holds this.
+#: Dotted paths: each of these modules imports the Pilot, which holds this.
 ESCALATION_TARGETS = (
-    "maple.decision_makers.rotation.Rotation",
+    "maple.decision_makers.pilot.Pilot",
     "maple.decision_makers.ensure_still_in_map.CheckStillInMap",
     "maple.decision_makers.ensure_mob_still_spawn.CheckMobsStillSpawn",
     "maple.decision_makers.mobs_hitting.MobsHitting",
@@ -93,7 +95,7 @@ def escalation_classes() -> tuple[type[DecisionMaker], ...]:
 
 
 class _Holder(Protocol):
-    """The DecisionMaker a `MovementRecovery` recovers: `Rotation`."""
+    """The DecisionMaker a `MovementRecovery` recovers: the `Pilot`."""
 
     data: BotData
 
@@ -117,15 +119,15 @@ class _Holder(Protocol):
 
 class MovementRecovery:
     """
-    Wires a `StuckMonitor` to a rotation loop: the helper its holder calls once
-    per cycle (`check`), whose Delivery Gate its holder's Movement Actions feed
-    (`delivered`).
+    Wires a `StuckMonitor` to the Pilot: the helper it calls once per
+    Observation (`check`), whose Delivery Gate its hold's reports and its atomic
+    moves' Steps feed (`delivered`).
 
     Successor to `FailsafeMixin`, whose six raw-equality sentinels this replaces.
     The inputs are deliberately DecisionMaker-neutral - a position stream, a
-    target, a Path, a Movement Plan and a delivered-Step count - so a second loop
-    can be wired to it without the monitor learning anything about DecisionMakers.
-    Only `Rotation` holds one.
+    target, the remaining Path time, a Movement Plan and a delivered count - so a
+    second loop can be wired to it without the monitor learning anything about
+    DecisionMakers. Only the `Pilot` holds one.
 
     It reads through its holder, whose `reads` must declare every key in
     `reads`, and sends, emits and pauses through it: its Actions are its
@@ -139,14 +141,13 @@ class MovementRecovery:
         WORLD_MAP,
         POSITION,
         DESTINATION,
-        PATH,
         MOVEMENTS,
         MINIMAP_SHOWN,
     )
 
     #: How long after the loop starts the detectors begin judging. A Session's
     #: first seconds are spent finding the character and the minimap, and a Stall
-    #: measured through that is measuring the setup, not the rotation.
+    #: measured through that is measuring the setup, not the Pilot.
     RECOVERY_GRACE_PERIOD = 10.0
 
     #: How stale a position reading may be before the detectors stop judging it.
@@ -202,15 +203,17 @@ class MovementRecovery:
         self._escalation_targets = tuple(escalation_targets)
         self._escalated = False
         # Main Process puts one Delivered Prefix length here per completed movement
-        # Action; this process drains it each cycle. A Queue rather than a shared
+        # Action, and a `HoldReport` per reconcile of a hold; this process drains
+        # it each Observation. A Queue rather than a shared
         # counter because both halves of it - Main Process's put and the Engine's
         # drain - are then single atomic proxy calls.
         self._delivery = proxies.instance(f"{self._holder} - delivery", "Queue")
 
     @property
     def delivered(self) -> Callable[[object], None]:
-        """What reports a Movement Action's Delivered Prefix from Main Process:
-        the delivery queue's own `put_nowait`, for its `result_callbacks`."""
+        """What reports a Movement Action's Delivered Prefix, or a hold's
+        `HoldReport`, from Main Process: the delivery queue's own `put_nowait`,
+        for their `result_callbacks`."""
         return self._delivery.put_nowait
 
     def restart_grace_period(self) -> None:
@@ -225,25 +228,39 @@ class MovementRecovery:
 
     # --- the cycle ----------------------------------------------------------------
 
-    def check(self, now: float) -> None:
+    def check(
+        self,
+        now: float,
+        *,
+        remaining: float | None,
+        replanned: bool,
+        at_target: bool = False,
+    ) -> Reaction | None:
         """
-        Hand the monitor one decision cycle, and act on what comes back.
+        Hand the monitor one Observation, and act on what comes back.
 
-        Called every cycle, before the gate is tried: a cycle that cannot enter
-        it still happened, and the Delivery Gate is what makes those cycles cost
-        nothing rather than needing to be skipped.
+        Called on every Observation, whatever the Pilot then does: one on which
+        it sends nothing still happened, and the Delivery Gate is what makes
+        those cost nothing rather than needing to be skipped.
         :param now: A monotonic reading, in seconds.
+        :param remaining: The seconds left of the Path from where the character
+            is, the Stagnation scalar; None when no Path joins it to the target.
+        :param replanned: Whether the Path was planned on this Observation: only
+            a replan goes into the Plan Churn ring.
+        :param at_target: The character stands at its target and nothing is
+            asked of it: the clocks stand still.
+        :return: The Reaction acted on, if any, so its holder replans after a
+            rung.
         """
         delivered = self._drain_delivery()
         if now < self._recovery_starts_at:
-            return
+            return None
 
         read = self._holder.read
         # Virtual px throughout (#398): the position fusion read, the target on
         # the map's platforms, and the graph Path's remaining time.
         reading = self._position()
         position = None if reading.value is None else (reading.value.x, reading.value.y)
-        path = read(PATH)
         target = read(DESTINATION)
         # The *actionable* plan, which is what both the Delivery Gate and
         # Starvation ask about. A plan holding nothing but the END_OF_MOVEMENT
@@ -255,15 +272,18 @@ class MovementRecovery:
             position,
             now,
             target=target,
-            remaining=None if path is None else path.duration,
+            remaining=remaining,
             plan=movements if actionable(movements) else (),
             delivered_steps=delivered,
+            replanned=replanned,
+            at_target=at_target,
             position_valid=self._position_is_valid(),
             on_expected_minimap=self._on_expected_minimap(),
             alive=self._is_alive(),
         )
         if reaction is not None:
             self._react_to(reaction)
+        return reaction
 
     def _position(self) -> Reading[VirtualPosition]:
         """The character's position, as `position_or_unsure` reads it."""
@@ -271,13 +291,14 @@ class MovementRecovery:
 
     def _drain_delivery(self) -> int:
         """
-        :return: Movement Steps delivered since the previous cycle, summed over
-            however many Actions completed in between.
+        :return: What was delivered since the previous Observation: the Steps of
+            however many Actions completed in between, and one for each hold
+            reconcile that had a direction key down.
         """
         delivered = 0
         while True:
             try:
-                delivered += int(self._delivery.get_nowait())
+                delivered += _delivered(self._delivery.get_nowait())
             except queue.Empty:
                 return delivered
             except EOFError, OSError:
@@ -294,7 +315,7 @@ class MovementRecovery:
         Whether the position the detectors are about to judge was actually read
         recently. Reacting to a detection outage is the minimap's error
         handler's; this only stops the Stuck clocks from charging the outage to
-        the rotation, which is how a blind bot used to look exactly like a stuck
+        the Pilot, which is how a blind bot used to look exactly like a stuck
         one. An `UNSURE` read is handed over as no position, which freezes them
         too.
         """
@@ -309,7 +330,7 @@ class MovementRecovery:
         reading it costs no screenshot, and it is refreshed by the minimap's
         error handler, which is precisely when it goes False. The other half of
         this guard - being in the *right* map - is `CheckStillInMap`'s, which
-        pauses the rotation outright when it confirms otherwise, so no clock
+        pauses the Pilot outright when it confirms otherwise, so no clock
         runs through it either.
         """
         return bool(self._holder.read(MINIMAP_SHOWN))
@@ -361,7 +382,7 @@ class MovementRecovery:
             logger.error(
                 "%s produced movements but delivered no input. %s",
                 self._ign,
-                "Something upstream is starving the rotation.",
+                "Something upstream is starving the Pilot.",
             )
             self._holder.send(
                 self._alert_request(
@@ -382,7 +403,7 @@ class MovementRecovery:
     def _report_unsure_position(self) -> None:
         """
         The Unsure position: an alert, and nothing in-game. Moving a character the
-        bot can't place would be a guess (C-NOGUESS), so the rotation keeps
+        bot can't place would be a guess (C-NOGUESS), so the Pilot keeps
         holding and a human looks.
         """
         reading = self._position()
@@ -394,7 +415,7 @@ class MovementRecovery:
         self._holder.send(
             self._alert_request(
                 f"{self._ign} has not been able to place itself for "
-                f"{window:.0f} s ({detail}), so the rotation is holding. Another "
+                f"{window:.0f} s ({detail}), so the Pilot is holding. Another "
                 f"player standing on it is the usual cause."
             )
         )
@@ -404,8 +425,9 @@ class MovementRecovery:
         The first rung: release whatever is held, pause, jump somewhere random.
 
         Priority and cancellation are `FailsafeMixin`'s, unchanged - this preempts
-        the rotation Action it is trying to unstick, and blocks lower priorities
-        while it runs so the loop cannot immediately re-dispatch into the same wall.
+        the Pilot's Actions it is trying to unstick, its hold included, and blocks
+        lower priorities while it runs so the loop cannot immediately re-dispatch
+        into the same wall.
         """
         return ActionRequest(
             f"{self._holder} - Reflex",
@@ -415,7 +437,7 @@ class MovementRecovery:
             requeue_if_not_scheduled=True,
             block_lower_priority=True,
             cancels_itself=True,
-            cancel_tasks=[self._holder_actions()],
+            cancel_tasks=self._holder_actions(),
             args=(
                 self._holder.read(HANDLE),
                 controller.key_binds(self._ign)["jump"],
@@ -468,7 +490,7 @@ class MovementRecovery:
                 priority=priorities.FAILSAFE,
                 requeue_if_not_scheduled=True,
                 cancels_itself=True,
-                cancel_tasks=[self._holder_actions()],
+                cancel_tasks=self._holder_actions(),
                 discord_request=DiscordRequest(
                     self._escalate_message(reaction), self._holder.read(FRAME).pixels
                 ),
@@ -480,9 +502,10 @@ class MovementRecovery:
             reason=f"movement recovery escalated after {reaction.symptom.value}",
         )
 
-    def _holder_actions(self) -> str:
-        """What its holder's own Actions are named: what a rung preempts."""
-        return action_name(type(self._holder), self._ign)
+    def _holder_actions(self) -> list[str]:
+        """What its holder's own Actions are named, its hold's included: what a
+        rung preempts."""
+        return action_names(type(self._holder), self._ign)
 
     @property
     def _ign(self) -> str:
@@ -542,6 +565,17 @@ class MovementRecovery:
     @staticmethod
     async def _noop() -> None:
         """An Action whose whole purpose is the Discord alert riding on it."""
+
+
+def _delivered(report: object) -> int:
+    """
+    What one report on the delivery queue counts for the Delivery Gate: an
+    Action's Step count, or 1 for a hold's reconcile that kept a direction key
+    down for any time, 0 for one that kept none.
+    """
+    if isinstance(report, HoldReport):
+        return int(bool(report.keys) and report.seconds > 0)
+    return int(report)  # pyright: ignore[reportArgumentType] - compile_and_send's int
 
 
 def _px(point: Point) -> str:

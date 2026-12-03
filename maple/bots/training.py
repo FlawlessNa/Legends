@@ -13,7 +13,7 @@ class TrainingBot(MapleBot):
     def _decision_makers(self) -> list[type[DecisionMaker]]:
         makers = [
             decision_makers.MobsHitting,
-            decision_makers.Rotation,
+            decision_makers.Pilot,
             # decision_makers.AbilityPointDistributor,
             decision_makers.PetFood,
             decision_makers.SoloRebuff,

@@ -19,14 +19,14 @@ import numpy as np
 import pytest
 from pytest_mock import MockerFixture
 
-from botting.core import BotData, WindowProvider, action_name
+from botting.core import BotData, WindowProvider, action_names
 from botting.core.supervisor import PauseKind, Supervisor, resolve_pauses
 from botting.screen import Frame
 from maple.decision_makers import (
     AreaWatch,
     CheckMobsStillSpawn,
     MobsHitting,
-    Rotation,
+    Pilot,
     area_watch,
 )
 from maple.decision_makers.area_watch import STAND_BY_AFTER
@@ -100,7 +100,7 @@ class _Bot:
             sleep=self._wait,
         )
         self.watch.setup()
-        self.rotation = object.__new__(Rotation)
+        self.rotation = object.__new__(Pilot)
         self.check = object.__new__(CheckMobsStillSpawn)
         self.hitting = object.__new__(MobsHitting)
         self.supervisor = Supervisor(
@@ -169,7 +169,7 @@ def test_d8_the_failsafe_is_paused_from_settled_until_it_ends(bot: _Bot) -> None
 
     assert bot.failsafe_paused == [True, True, True]
     assert bot.paused(CheckMobsStillSpawn) == [], "released when settled ends"
-    assert bot.paused(Rotation) == []
+    assert bot.paused(Pilot) == []
 
 
 def test_d8_the_pause_is_released_when_area_watch_is_cancelled(bot: _Bot) -> None:
@@ -194,13 +194,13 @@ def test_it_stands_by_once_nothing_is_left_for_the_stand_by_time(bot: _Bot) -> N
 
     standing = [r for r in bot.sent if r.cancel_tasks]
     [action] = standing
-    assert action.cancel_tasks == [action_name(Rotation, "T")]
+    assert action.cancel_tasks == action_names(Pilot, "T")
     assert action.procedure is area_watch._release_movement_keys  # pyright: ignore[reportPrivateUsage]
     assert action.args == (HANDLE_VALUE,)
     assert "standing by" in action.discord_request.msg
     assert np.array_equal(action.discord_request.img, PIXELS)
     assert bot.events(AREA_STAND_BY) == [{"inside": 2, "free_share": 0.0}]
-    assert bot.paused(Rotation) == [PauseKind.USER]
+    assert bot.paused(Pilot) == [PauseKind.USER]
     assert bot.paused(CheckMobsStillSpawn) == [PauseKind.USER]
     assert bot.paused(MobsHitting) == []
     assert bot.paused(AreaWatch) == []
@@ -210,7 +210,7 @@ def test_it_does_not_stand_by_before_the_stand_by_time(bot: _Bot) -> None:
     bot.decide(SETTLED, *[CROWDED] * (int(STAND_BY_AFTER) - 5))
 
     assert bot.events(AREA_STAND_BY) == []
-    assert bot.paused(Rotation) == []
+    assert bot.paused(Pilot) == []
 
 
 def test_a_break_in_the_crowding_restarts_the_stand_by_time(bot: _Bot) -> None:
@@ -273,10 +273,10 @@ def test_with_no_discord_config_it_sends_no_request_and_does_the_rest(
     assert len(bot.events(AREA_PLAYER_SETTLED)) == 1
     assert len(bot.events(AREA_STAND_BY)) == 1
     assert len(bot.events(AREA_PLAYER_LEFT)) == 1
-    assert [r.cancel_tasks for r in bot.sent] == [[action_name(Rotation, "T")]], (
+    assert [r.cancel_tasks for r in bot.sent] == [action_names(Pilot, "T")], (
         "the release of the keys still goes"
     )
-    assert bot.paused(Rotation) == [PauseKind.USER]
+    assert bot.paused(Pilot) == [PauseKind.USER]
 
 
 def test_with_no_one_settled_it_does_nothing(bot: _Bot) -> None:
@@ -287,9 +287,9 @@ def test_with_no_one_settled_it_does_nothing(bot: _Bot) -> None:
 
 
 def test_what_it_pauses_and_cancels_is_declared() -> None:
-    assert AreaWatch.pauses == (Rotation, CheckMobsStillSpawn)
-    assert AreaWatch.cancels == (Rotation,)
-    assert resolve_pauses([AreaWatch])[AreaWatch] == {Rotation, CheckMobsStillSpawn}
+    assert AreaWatch.pauses == (Pilot, CheckMobsStillSpawn)
+    assert AreaWatch.cancels == (Pilot,)
+    assert resolve_pauses([AreaWatch])[AreaWatch] == {Pilot, CheckMobsStillSpawn}
     assert AreaWatch.reads == (AREA_PRESENCE, FRAME, HANDLE)
 
 

@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         DecisionMaker,
         PauseNotDeclared,
         action_name,
+        action_names,
     )
     from .engine import Engine
     from .errors import DecisionMakerCrashed, StartupRefused
@@ -79,6 +80,7 @@ __all__ = [
     "TurnGate",
     "WindowProvider",
     "action_name",
+    "action_names",
     "fixed",
     "following",
 ]
@@ -106,6 +108,7 @@ _MEMBERS: dict[str, str] = {
     "DecisionMaker": "decision_maker",
     "PauseNotDeclared": "decision_maker",
     "action_name": "decision_maker",
+    "action_names": "decision_maker",
     "Engine": "engine",
     "DecisionMakerCrashed": "errors",
     "StartupRefused": "errors",

@@ -15,7 +15,7 @@ from botting.core import (
     DecisionMaker,
     StartupRefused,
     TurnGate,
-    action_name,
+    action_names,
 )
 from maple.actions.skills_related_v2 import cast_skill_compiler
 from maple.model.characters.placed_reach import Placement
@@ -40,6 +40,7 @@ from maple.telemetry_events import (
 
 from .attack_choice import Choice, ClientBox, choose, partial
 from .perception import Observation
+from .pilot import Pilot
 from .providers import (
     ATTACKS,
     CHAT_READER,
@@ -50,7 +51,6 @@ from .providers import (
     ON_SCREEN_POSITION,
     Attack,
 )
-from .rotation import Rotation
 
 logger = logging.getLogger(f"{PARENT_LOG}.{__name__}")
 
@@ -87,7 +87,7 @@ class MobsHitting(DecisionMaker):
         CHAT_READER,
         ON_SCREEN_POSITION,
     )
-    cancels = (Rotation,)
+    cancels = (Pilot,)
 
     def __init__(
         self,
@@ -176,7 +176,7 @@ class MobsHitting(DecisionMaker):
             self._cap_duration,
             ign=self.data.ign,
             priority=2,
-            cancel_tasks=[action_name(Rotation, self.data.ign)],
+            cancel_tasks=action_names(Pilot, self.data.ign),
             block_lower_priority=True,
             callbacks=[self.gate.releaser],
             # cancels_itself=True,

@@ -11,8 +11,8 @@ from .live_view import LiveView
 # porting its map handling to the current model.
 # from .inventory_manager import InventoryManager
 from .mobs_hitting import MobsHitting
+from .pilot import Pilot
 from .rebuffs import SoloRebuff
-from .rotation import Rotation
 from .state_snapshot import StateSnapshot
 from .trial_runner import TrialRunner
 
@@ -28,7 +28,7 @@ __all__ = [
     "MobsHitting",
     "MountFood",
     "PetFood",
-    "Rotation",
+    "Pilot",
     "SoloRebuff",
     "SpeedPill",
     "StateSnapshot",

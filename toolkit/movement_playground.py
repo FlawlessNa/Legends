@@ -54,10 +54,12 @@ the position off the latest Observation, as `MinimapProvider` does,
 plans as `PathingProvider` does, on the map's `MovementHandler` (the
 `FootholdGraph`, `path_into_movements`), judges each target with the
 `TrialDriver` (one Trial per target: its arrival, oscillation and stuck rules),
-and ships each Movement Plan as `TrialRunner` and `Rotation` do: an
+and ships each Movement Plan as `TrialRunner` does, walks included: an
 `ActionRequest` carrying `controller.compile_and_send`, compiled at dispatch
-inside the focus lock against the Held-Keys Ledger (ADR 0002). There is no
-second movement stack and no second key sender. The window runs in its own process
+inside the focus lock against the Held-Keys Ledger (ADR 0002), as the `Pilot`
+sends its Atomic moves. The Pilot holds its walks as Desired Keys instead, so a
+walk here is a script, not the Pilot's. There is no second movement stack and no
+second key sender. The window runs in its own process
 and sends nothing to the game: it only passes your commands to the
 DecisionMaker.
 
@@ -972,8 +974,8 @@ class PlaygroundRunner(DecisionMaker):
                 self._stop(str(payload or "quit"))
 
     def _request(self, movements: MovementPlan) -> ActionRequest:
-        """The Action `TrialRunner` and `Rotation` send: a Movement Plan,
-        compiled at dispatch."""
+        """The Action `TrialRunner` sends, and the Pilot for an Atomic move: a
+        Movement Plan, compiled at dispatch."""
         return ActionRequest(
             f"{self}",
             controller.compile_and_send,

@@ -55,7 +55,7 @@ class TurnGate:
         """
         Leave the gate from the Engine without yielding, for a decision that
         sent nothing and must not give the event loop away before it ends
-        (`Rotation`'s, which always released its lock so). The proxy call
+        (the `Pilot`'s, checking that its Atomic move is done). The proxy call
         blocks the loop for its round trip.
         """
         self._lock.release()

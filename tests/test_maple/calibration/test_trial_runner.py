@@ -261,7 +261,7 @@ def test_the_lock_holds_a_cycle_open_until_the_action_is_dispatched(
     harness: _Harness,
 ) -> None:
     """
-    One Action in flight at a time, as `Rotation` does it. A runner that decided
+    One Action in flight at a time, as the Pilot's Atomic moves are. A runner that decided
     again while one was in flight would record cycles that changed nothing and
     inflate every cycle count in the file.
     """

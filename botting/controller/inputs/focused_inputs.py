@@ -995,23 +995,28 @@ class HoldReport:
     seconds: float
 
 
-#: Every running hold, per client window. `end_holds` cancels them.
-_holds: dict[int, set[asyncio.Task[Any]]] = {}
+#: Every running hold, per client window, by its task. `end_holds` cancels them.
+_holds: dict[int, dict[asyncio.Task[Any], _Hold]] = {}
 
 
 def end_holds(hwnd: int) -> None:
     """
-    Cancel every hold running on `hwnd`. Each releases its direction keys as it ends
-    (`hold_keys`), and none presses again. Called by `release_all`, and by Discord
-    `PAUSE`'s release.
+    Cancel every hold running on `hwnd`, so that none presses again. Called by
+    `release_all`, and by Discord `PAUSE`'s release, each of which releases the
+    keys itself at once.
+
+    So a hold ended here releases nothing as it ends: its clean-up runs a loop
+    iteration later, by when the caller may have pressed a direction of its own
+    (a Reflex's jump), which the hold would release mid-sequence.
     :param hwnd: Handle to the client window.
     """
     try:
         current = asyncio.current_task()
     except RuntimeError:  # no running loop: a Session starting or ending
         current = None
-    for task in list(_holds.get(hwnd, ())):
+    for task, hold in list(_holds.get(hwnd, {}).items()):
         if task is not current:
+            hold.ended = True
             task.cancel()
 
 
@@ -1046,7 +1051,8 @@ async def hold_keys(
 
     **Releases.** When the lease runs out, the direction keys are released (cause
     ``lease``), so a stalled Engine never leaves a key down. A cancellation (a
-    Preemption, `end_holds`) releases every direction key the ledger holds (D2).
+    Preemption) releases every direction key the ledger holds (D2). One by
+    `end_holds` releases nothing: its caller has released them already.
 
     :param hwnd: Handle to the client window.
     :param desired: The direction keys that should be down now; empty releases them.
@@ -1059,17 +1065,18 @@ async def hold_keys(
     hold = _Hold(hwnd, desired, lease, updates)
     task = asyncio.current_task()
     assert task is not None, "a hold runs as a task"
-    _holds.setdefault(hwnd, set()).add(task)
+    _holds.setdefault(hwnd, {})[task] = hold
     try:
         await hold.run()
     finally:
-        _holds[hwnd].discard(task)
+        _holds[hwnd].pop(task, None)
         if not _holds[hwnd]:
             del _holds[hwnd]
         # A cancellation, or a raise: every direction key goes up (D2). After the
-        # lease ran out, the ledger holds none and nothing is sent.
+        # lease ran out, the ledger holds none and nothing is sent. After
+        # `end_holds`, its caller released them, and may have pressed since.
         left_down = sorted(set(HeldKeysLedger.keys_held(hwnd)) & set(DIRECTIONS))
-        if left_down:
+        if left_down and not hold.ended:
             release_keys(left_down, hwnd, correlation_id=hold.correlation_id)
 
 
@@ -1109,6 +1116,8 @@ class _Hold:
         # What the previous reconcile left down, and when: the next report's base.
         self.reported_at = self.loop.time()
         self.reported_keys: frozenset[str] = frozenset()
+        #: Set by `end_holds`: the caller releases the keys, not this hold.
+        self.ended = False
 
     async def run(self) -> None:
         while True:

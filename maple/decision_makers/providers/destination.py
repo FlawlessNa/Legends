@@ -30,11 +30,11 @@ share, 0.25 by default), which `hunting_area` scores spots with. They are read
 whatever the rotation, and refused at setup when they are not numbers, the
 offset not above 0 or the margin below 0.
 
-**Until the Pilot** (#709), `DESTINATION`'s update asks the source for the
-Target on the latest Observation (`OBSERVATION`), on the Engine's loop, at
-each of Rotation's refreshes: the travel times `hunting_area` asks for are
-searched there too, a cost accepted for one ticket. A Target the character
-stands at serves where it stands (`Target.stand`, #689).
+**The Pilot asks** (#709): `target()` refreshes `DESTINATION`, whose update
+asks the source for the Target on the latest Observation (`OBSERVATION`). The
+Pilot calls it from its planning worker, off the Engine's loop, so the travel
+times `hunting_area` asks for are searched there too. Where the character
+stops is the Pilot's to judge: `DESTINATION` is always the Target's point.
 
 **`destination.target`** is emitted when the Target changes: another point, or
 the same one for another reason (`Target.same_as`).
@@ -116,10 +116,7 @@ class DestinationSource(Protocol):
         ...
 
     def target(self, observation: Observation) -> Target:
-        """
-        The Target on `observation`. `DESTINATION`'s update serves its point
-        until the Pilot (#709).
-        """
+        """The Target on `observation`: `DESTINATION`'s update serves its point."""
         ...
 
     def abandon(self, observation: Observation) -> Target:
@@ -269,9 +266,9 @@ class DestinationProvider(Provider):
         observation = self.read(OBSERVATION)
         target = self.source.abandon(observation)
         self._took(target, observation)
-        self.store(DESTINATION, target.served)
+        self.store(DESTINATION, target.point)
         self.refresh(DESTINATION_PLATFORM)
-        return target.served
+        return target.point
 
     # --- what the sources ask of it ----------------------------------------------
 
@@ -354,7 +351,7 @@ class DestinationProvider(Provider):
         that judges arrival calls this, so the count means one thing. While a
         DecisionMaker claims `DESTINATION` with `wander`, its arrivals are
         recorded too, so a count of these against `movement.plan_started`
-        (Rotation only) runs higher then.
+        (the Pilot's only) runs higher then.
 
         Takes the values the caller just judged arrival with, rather than
         reading them again: a read can refresh a thresholded key, and telemetry
@@ -382,11 +379,10 @@ class DestinationProvider(Provider):
 
     def _serve(self) -> Point:
         """
-        `DESTINATION`'s update: the source's Target on the latest Observation,
-        until the Pilot (#709) asks for it itself.
+        `DESTINATION`'s update: the source's Target on the latest Observation.
         """
         observation = self.read(OBSERVATION)
-        return self._took(self.source.target(observation), observation).served
+        return self._took(self.source.target(observation), observation).point
 
     def _claimed(self, point: Point) -> Target:
         """The Target while a Claim serves `DESTINATION`: `point`, `claimed`."""

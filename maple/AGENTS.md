@@ -86,8 +86,16 @@ virtual px on `WORLD_MAP`:
   Area, saved in `configs/hunting_areas/<map id>.json`, and scores spots by the
   mobs reached per second of travel (`FootholdGraph.travel_times`). A `game_data` map has no
   feature cycle; custom rotation patterns are a later epic.
+- The `Pilot` (`maple/decision_makers/pilot.py`) is the one DecisionMaker that
+  moves the character: one decision per Observation, a walk held as Desired
+  Keys (`Pilot(<ign>) hold`) and an Atomic move sent as an Input Sequence
+  (`Pilot(<ign>)`). It plans in a worker thread through
+  `PathingProvider.plan`, only for a Replan reason, and serves the plan as
+  `PATH` and `MOVEMENTS`. Cancel its Actions with `action_names(Pilot, ign)`,
+  never `action_name`, or the hold survives the cancel.
 - Movement recovery judges virtual positions and the graph Path's remaining
-  time (`maple/movement_recovery.py`), and reports a long `UNSURE` streak.
+  time (`maple/movement_recovery.py`), fed by the Pilot once per Observation,
+  and reports a long `UNSURE` streak.
 - `CheckStillInMap` checks the minimap against `world_map`'s canvas.
 - Mobs found on screen are placed through the camera of the frame they were
   found on (`PositionFusion.camera`, `mob_detection.mobs_in_virtual_px`).

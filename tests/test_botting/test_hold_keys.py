@@ -527,6 +527,45 @@ def test_release_all_ends_the_hold_and_its_keys_stay_up(
     assert client.pairs() == [("right", "keydown"), ("right", "keyup")]
 
 
+def test_a_direction_pressed_right_after_release_all_is_not_released_by_the_hold(
+    client: _Client, manager: AsyncTaskManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    #714's review: the hold ended by `release_all` cleans up a loop iteration
+    later. A caller that presses a direction before its first `await` (a Reflex's
+    jump) must keep it: the hold released its keys through `release_all` already.
+    """
+    monkeypatch.setattr(focused_inputs_module, "_physically_held", lambda hwnd: set())
+
+    def press(key: str) -> None:
+        structure = focused_inputs_module.input_constructor(
+            HANDLE, [[key]], [["keydown"]]
+        )[0]
+        focused_inputs_module._send_input(structure)  # pyright: ignore[reportPrivateUsage]
+        focused_inputs_module._record_delivered(  # pyright: ignore[reportPrivateUsage]
+            HANDLE, [key], ["keydown"], "step", None, None
+        )
+
+    async def main() -> None:
+        await manager._process_request(_hold({"right"}, lease=5.0))
+        await _until(0.1)
+        release_all(HANDLE)
+        press("right")
+        press("left")
+        await _until(2.0)
+        assert HOLD not in manager.running_tasks
+
+    _run(main)
+
+    assert client.pairs() == [
+        ("right", "keydown"),
+        ("right", "keyup"),
+        ("right", "keydown"),
+        ("left", "keydown"),
+    ]
+    assert HeldKeysLedger.keys_held(HANDLE) == frozenset({"right", "left"})
+
+
 def test_discord_kill_releases_the_keys(
     client: _Client, manager: AsyncTaskManager
 ) -> None:

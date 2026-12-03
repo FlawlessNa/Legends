@@ -1,5 +1,5 @@
 """
-The thin half of movement recovery: `MovementRecovery`, the helper `Rotation`
+The thin half of movement recovery: `MovementRecovery`, the helper the `Pilot`
 holds.
 
 Every judgement is `StuckMonitor`'s and is checked in `test_movement_recovery.py`.
@@ -10,12 +10,13 @@ issue #128 could get wrong without a single detector misbehaving.
 
 Everything is faked at the `BotData` level; no game client is involved, and the
 manager proxy is a plain `queue.Queue`, which is the same interface the real one
-presents. Its holder is a `Rotation` built without its Session, which records
+presents. Its holder is a `Pilot` built without its Session, which records
 what it sends, emits and pauses.
 """
 
 import queue
 import threading
+from collections import deque
 from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any
@@ -23,8 +24,10 @@ from typing import Any
 import pytest
 from pytest_mock import MockerFixture
 
-from botting.core import ActionRequest, BotData, ProxyFactory, TurnGate, action_name
+from botting.controller import HoldReport
+from botting.core import ActionRequest, BotData, ProxyFactory, TurnGate, action_names
 from botting.screen import Reading
+from maple.decision_makers.pilot import Pilot
 from maple.decision_makers.providers import (
     DESTINATION,
     MINIMAP_SHOWN,
@@ -37,7 +40,6 @@ from maple.decision_makers.providers import (
     Target,
 )
 from maple.decision_makers.recovery import MovementRecovery, escalation_classes
-from maple.decision_makers.rotation import Rotation
 from maple.model.mechanics.movement_mechanics_v2 import (
     MovementTypes,
     _MovementComponent,
@@ -95,7 +97,7 @@ class _Proxies(ProxyFactory):
 
 class _Loop:
     """
-    The rotation's half of the wiring: a `Rotation` built without its Session,
+    The Pilot's half of the wiring: a `Pilot` built without its Session,
     whose sends, records and Pauses are kept, and the helper it holds.
     """
 
@@ -106,16 +108,16 @@ class _Loop:
         self.paused: list[type] = []
         #: The Movement Plan `MOVEMENTS` serves.
         self.plan: tuple[_MovementComponent, ...] = WALK
-        rotation: Any = Rotation.__new__(Rotation)
-        rotation.data = data
-        rotation.correlation_id = None
-        rotation.send = lambda request, correlation_id=None: self.sent.append(request)
-        rotation.emit = lambda event_type, payload=None, correlation_id=None: (
+        pilot: Any = Pilot.__new__(Pilot)
+        pilot.data = data
+        pilot.correlation_id = None
+        pilot.send = lambda request, correlation_id=None: self.sent.append(request)
+        pilot.emit = lambda event_type, payload=None, correlation_id=None: (
             self.emitted.append((event_type, payload or {}))
         )
-        rotation.pause_for_user = lambda *classes, reason: self.paused.extend(classes)
-        self.rotation: Rotation = rotation
-        self.recovery = MovementRecovery(rotation, physics=lambda: LAB_PHYSICS)
+        pilot.pause_for_user = lambda *classes, reason: self.paused.extend(classes)
+        self.pilot: Pilot = pilot
+        self.recovery = MovementRecovery(pilot, physics=lambda: LAB_PHYSICS)
         self.recovery.setup(_Proxies(), escalation_classes())
 
 
@@ -182,24 +184,56 @@ def test_draining_empties_the_queue_so_a_window_is_counted_once(loop: _Loop) -> 
     assert loop.recovery._drain_delivery() == 0
 
 
-def test_the_movement_action_reports_its_delivered_prefix(loop: _Loop) -> None:
+def _wired(loop: _Loop) -> Any:  # noqa: ANN401 - the Pilot, its stand-ins set
+    """
+    The Pilot with what `setup()` gives it, short of a live proxy and a
+    planning Provider: what is under test is the wiring it puts on its Actions.
+    """
+    pilot: Any = loop.pilot
+    pilot.gate = TurnGate(threading.Lock())
+    pilot._recovery = loop.recovery
+    pilot._pathing = SimpleNamespace(
+        compiler=lambda correlation_id, **_: None, movements_of=lambda path: ()
+    )
+    pilot._gaps = deque()
+    pilot._desired = None
+    pilot._in_flight = False
+    pilot.metadata = {}
+    return pilot
+
+
+def test_the_atomic_move_reports_its_delivered_prefix(loop: _Loop) -> None:
     """
     The wiring that makes the gate measurable at all: `compile_and_send` returns
     the Step count, and `result_callbacks` is what carries it back to the Engine.
     Without this the gate reads zero forever and no detector can ever fire.
     """
-    rotation: Any = loop.rotation
-    # What `setup()` gives it, short of a live proxy and a planning Provider:
-    # what is under test is the wiring `Rotation` puts on its own Action.
-    rotation.gate = TurnGate(threading.Lock())
-    rotation._recovery = loop.recovery
-    rotation._pathing = SimpleNamespace(compiler=lambda correlation_id: None)
+    pilot = _wired(loop)
+    decision = SimpleNamespace(observation=SimpleNamespace(captured_at=0.0))
 
-    request = loop.rotation._request()
+    pilot._send_atomic(Path(()), decision)
+    (request,) = loop.sent
     for report in request.result_callbacks:
         report(5)
 
     assert loop.recovery._drain_delivery() == 5
+
+
+def test_the_hold_reports_a_key_held_as_delivered(loop: _Loop) -> None:
+    """
+    #709: the hold reports on every reconcile. One with a direction key down
+    counts, so a key held against a wall keeps the clocks running; one with
+    none counts nothing.
+    """
+    request = _wired(loop)._hold_request(frozenset({"right"}))
+    (report,) = request.result_callbacks
+
+    report(HoldReport(frozenset({"right"}), 0.03))
+    report(HoldReport(frozenset({"right"}), 0.03))
+    report(HoldReport(frozenset(), 0.03))
+    report(HoldReport(frozenset({"right"}), 0.0))
+
+    assert loop.recovery._drain_delivery() == 2
 
 
 # --- what the monitor is actually fed ----------------------------------------
@@ -208,15 +242,20 @@ def test_the_movement_action_reports_its_delivered_prefix(loop: _Loop) -> None:
 def test_the_position_target_and_remaining_path_time_are_handed_over_in_virtual_px(
     loop: _Loop, mocker: MockerFixture
 ) -> None:
-    """#398: no canvas px on the way in, and the graph Path's time, not its nodes."""
+    """
+    #398: no canvas px on the way in, and the Path's time left, as the Pilot
+    gives it (#709): whether it replanned too.
+    """
     observe = mocker.patch.object(loop.recovery._monitor, "observe", return_value=None)
     loop.recovery._recovery_starts_at = 0.0
 
-    loop.recovery.check(now=100.0)
+    loop.recovery.check(now=100.0, remaining=0.4, replanned=False)
 
     assert observe.call_args.args[0] == (50.0, 0.0)
     assert observe.call_args.kwargs["target"] == loop.data.read(DESTINATION)
     assert observe.call_args.kwargs["remaining"] == pytest.approx(0.4)
+    assert observe.call_args.kwargs["replanned"] is False
+    assert observe.call_args.kwargs["at_target"] is False
 
 
 def test_an_unsure_position_is_handed_over_as_no_position(
@@ -229,22 +268,21 @@ def test_an_unsure_position_is_handed_over_as_no_position(
     )
     loop.data.update_attribute(POSITION.name)
 
-    loop.recovery.check(now=100.0)
+    loop.recovery.check(now=100.0, remaining=0.4, replanned=True)
 
     assert observe.call_args.args[0] is None
 
 
-def test_no_path_is_handed_over_as_no_remaining_time(
+def test_standing_at_the_target_is_handed_over(
     loop: _Loop, mocker: MockerFixture
 ) -> None:
     observe = mocker.patch.object(loop.recovery._monitor, "observe", return_value=None)
     loop.recovery._recovery_starts_at = 0.0
-    override(loop.data, PATH, update_function=lambda: None)
-    loop.data.update_attribute("path")
 
-    loop.recovery.check(now=100.0)
+    loop.recovery.check(now=100.0, remaining=None, replanned=False, at_target=True)
 
     assert observe.call_args.kwargs["remaining"] is None
+    assert observe.call_args.kwargs["at_target"] is True
 
 
 def test_the_monitor_records_the_target_in_canvas_px_beside_virtual_px(
@@ -281,7 +319,7 @@ def test_a_sentinel_only_plan_is_handed_over_as_no_plan(
     loop.recovery._recovery_starts_at = 0.0
     loop.plan = SENTINEL_ONLY
 
-    loop.recovery.check(now=100.0)
+    loop.recovery.check(now=100.0, remaining=0.4, replanned=True)
 
     assert observe.call_args.kwargs["plan"] == ()
 
@@ -299,7 +337,7 @@ def test_a_stale_position_reading_is_reported_as_invalid(
         return_value=loop.recovery.STALE_POSITION_AFTER + 1,
     )
 
-    loop.recovery.check(now=100.0)
+    loop.recovery.check(now=100.0, remaining=0.4, replanned=True)
 
     assert observe.call_args.kwargs["position_valid"] is False
 
@@ -316,7 +354,7 @@ def test_the_detectors_do_not_judge_the_first_seconds(
     """
     observe = mocker.patch.object(loop.recovery._monitor, "observe", return_value=None)
 
-    loop.recovery.check(now=0.0)
+    loop.recovery.check(now=0.0, remaining=0.4, replanned=True)
 
     observe.assert_not_called()
 
@@ -330,7 +368,7 @@ def test_the_grace_period_still_drains_what_was_delivered(
     mocker.patch.object(loop.recovery._monitor, "observe", return_value=None)
     loop.recovery.delivered(6)
 
-    loop.recovery.check(now=0.0)
+    loop.recovery.check(now=0.0, remaining=0.4, replanned=True)
 
     assert loop.recovery._drain_delivery() == 0
 
@@ -350,12 +388,13 @@ def test_a_resumed_loop_gets_its_grace_period_back(loop: _Loop) -> None:
 # --- Reflex --------------------------------------------------------------------
 
 
-def test_reflex_preempts_the_rotation_action_it_is_unsticking(loop: _Loop) -> None:
+def test_reflex_preempts_the_pilot_actions_it_is_unsticking(loop: _Loop) -> None:
+    """Its atomic move and its hold (#714's review): the hold stops taking updates."""
     _react(loop, Rung.REFLEX, reflex_attempt=1)
 
     request = loop.sent.pop()
-    assert request.cancel_tasks == [action_name(Rotation, "TestBot")]
-    assert request.cancel_tasks == [repr(loop.rotation)]
+    assert request.cancel_tasks == action_names(Pilot, "TestBot")
+    assert request.cancel_tasks == [repr(loop.pilot), f"{loop.pilot} hold"]
     assert request.cancels_itself
     assert request.block_lower_priority
 
@@ -518,11 +557,11 @@ def test_the_abandon_alert_names_the_suspected_connection(loop: _Loop) -> None:
 def test_escalate_suspends_the_loop_and_drops_the_keys(loop: _Loop) -> None:
     _react(loop, Rung.ESCALATE)
 
-    assert Rotation in loop.paused
+    assert Pilot in loop.paused
     request = loop.sent.pop()
     assert request.discord_request is not None
     assert request.procedure is loop.recovery._release_movement_keys
-    assert request.cancel_tasks == [repr(loop.rotation)]
+    assert request.cancel_tasks == [repr(loop.pilot), f"{loop.pilot} hold"]
 
 
 def test_escalate_pauses_for_the_user_what_it_disabled_before(loop: _Loop) -> None:
@@ -533,17 +572,17 @@ def test_escalate_pauses_for_the_user_what_it_disabled_before(loop: _Loop) -> No
     _react(loop, Rung.ESCALATE)
 
     assert [cls.__name__ for cls in loop.paused] == [
-        "Rotation",
+        "Pilot",
         "CheckStillInMap",
         "CheckMobsStillSpawn",
         "MobsHitting",
     ]
 
 
-def test_the_rotation_declares_what_an_escalate_pauses() -> None:
+def test_the_pilot_declares_what_an_escalate_pauses() -> None:
     from botting.core.supervisor import resolve_pauses
 
-    assert resolve_pauses([Rotation])[Rotation] == set(escalation_classes())
+    assert resolve_pauses([Pilot])[Pilot] == set(escalation_classes())
 
 
 def test_escalate_is_idempotent(loop: _Loop) -> None:
@@ -620,7 +659,7 @@ def test_a_long_unsure_streak_reaches_the_alert_through_the_cycle(
     loop.recovery._recovery_starts_at = 0.0
 
     for second in range(40):
-        loop.recovery.check(now=100.0 + second)
+        loop.recovery.check(now=100.0 + second, remaining=0.4, replanned=True)
 
     alerts = [r.discord_request for r in loop.sent if r.discord_request is not None]
     assert len(alerts) == 1

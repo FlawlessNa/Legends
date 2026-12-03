@@ -7,9 +7,9 @@ is reported as text, never sent as an image.
 import numpy as np
 import pytest
 
-from botting.core import action_name
+from botting.core import action_names
 from botting.screen import Frame
-from maple.decision_makers import MobsHitting, Rotation
+from maple.decision_makers import MobsHitting, Pilot
 from maple.parsers import maple_parser
 from maple.parsers.maple_parser import MapleParser
 
@@ -89,17 +89,18 @@ def test_write_whispers_a_player_when_given_to(monkeypatch: pytest.MonkeyPatch) 
 def test_a_write_cancels_the_training_actions_by_their_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The character stops training to type: the names are `action_name`'s."""
+    """The character stops training to type: the names are `action_names`'."""
     parser, _ = _parser(monkeypatch, _frame(True))
     monkeypatch.setattr(maple_parser, "find_client", lambda: 7)
 
     request = parser.write("hi", "Alice")
 
     assert request.cancel_tasks == [
-        action_name(cls, "Alice") for cls in (Rotation, MobsHitting)
+        name for cls in (Pilot, MobsHitting) for name in action_names(cls, "Alice")
     ]
     assert request.cancel_tasks == [
-        "Rotation(Alice)",
+        "Pilot(Alice)",
+        "Pilot(Alice) hold",
         "MobsHitting(Alice)",
     ]
 

@@ -60,6 +60,17 @@ def action_name(cls: type, ign: str) -> str:
     return f"{cls.__name__}({ign})"
 
 
+def action_names(cls: type, ign: str) -> list[str]:
+    """
+    Every identifier `cls`'s Actions carry for the bot `ign`: `action_name`, and
+    one more per entry of its `side_actions` (`"Pilot(<ign>) hold"`). What a
+    request that cancels `cls`'s Actions names in `cancel_tasks`, so that none of
+    them is missed: a Pause with `cancel_actions`, a cast preempting a walk.
+    """
+    name = action_name(cls, ign)
+    return [name, *(f"{name} {side}" for side in getattr(cls, "side_actions", ()))]
+
+
 class DecisionLoop(NamedTuple):
     """One decision loop of a DecisionMaker: what it is called, and one decision."""
 
@@ -97,9 +108,15 @@ class DecisionMaker(ABC):
     #: resolves to nothing. Pausing a class not named here raises.
     pauses: ClassVar[tuple[type[DecisionMaker] | str, ...]] = ()
     #: The DecisionMaker classes whose Actions this one cancels, naming them with
-    #: `action_name` in its requests' `cancel_tasks`. An entry is the class or its
+    #: `action_names` in its requests' `cancel_tasks`. An entry is the class or its
     #: dotted path, as in `pauses`; assembly refuses one that resolves to nothing.
     cancels: ClassVar[tuple[type[DecisionMaker] | str, ...]] = ()
+    #: The Actions this DecisionMaker sends under an identifier of their own,
+    #: beside `action_name`'s: each is named `"<action_name> <entry>"`, and
+    #: `action_names` lists them, so whatever cancels this class's Actions
+    #: cancels them too. A running one that its own newer request supersedes
+    #: needs one (the Pilot's `hold`): it cannot share the plain name.
+    side_actions: ClassVar[tuple[str, ...]] = ()
 
     #: The Data Keys this DecisionMaker reads with `read`. Assembly builds and
     #: sets up their Providers before any DecisionMaker is built.
@@ -306,6 +323,14 @@ class DecisionMaker(ABC):
         """
         return (DecisionLoop(repr(self), self._decide),)
 
+    async def pace(self) -> None:
+        """
+        What each decision loop waits for before each decision, outside the
+        decision's time (`decision.cycle`): nothing by default, the throttle
+        being the period. The Pilot waits here for the next Observation, so its
+        cycles time the deciding, not the wait.
+        """
+
     def on_start(self) -> None:
         """
         Called by the Supervisor before every start and restart of this
@@ -339,7 +364,7 @@ class DecisionMaker(ABC):
         Stamps the current correlation_id onto the request, then sends it.
 
         Stamping happens here rather than at ActionRequest construction because some
-        requests are built once and re-sent many times (Rotation's failsafe responses,
+        requests are built once and re-sent many times (Movement recovery's reactions,
         ActionWithValidation's retry loop); those must carry the id of the _decide()
         call that sent them, not of whenever they happened to be built.
         :param request: The ActionRequest to send to the Main Process.
@@ -440,8 +465,9 @@ class DecisionMaker(ABC):
                         cancels_itself=True,
                         requeue_if_not_scheduled=False,
                         cancel_tasks=[
-                            action_name(pause.target.cls, self.data.ign)
+                            name
                             for pause in held
+                            for name in action_names(pause.target.cls, self.data.ign)
                         ],
                     )
                 )
@@ -527,6 +553,7 @@ class DecisionMaker(ABC):
         logger.info("%s has been enabled.", name)
         try:
             while True:
+                await self.pace()
                 with self._timed_decision() as started:
                     await decide()
                 if self._throttle:

@@ -44,10 +44,10 @@ class Target:
         a two-sided one, and for any `why` but `mobs`.
     :ivar score: What the source scored `point` at, when it scores
         (`hunting_area`: mobs reached per second of travel); None otherwise.
-    :ivar stand: Where the character stands instead of `point`, once it is
-        there: where it is, so that no walk is planned for the last few px
-        (#689). Served as `DESTINATION` in place of `point` until the Pilot
-        (#709) judges arrival itself; None while it is on its way.
+
+    Where the character stops is the Pilot's to judge (#709): it asks for no
+    key once it is within `ARRIVAL` of `point`, so no walk is planned for the
+    last few px (#689).
     """
 
     point: Point
@@ -55,20 +55,14 @@ class Target:
     mobs: tuple[MobBox, ...] = ()
     facing: Side | None = None
     score: float | None = None
-    stand: Point | None = None
 
     def same_as(self, other: Target | None) -> bool:
         """
         Whether `other` is this Target: the same point for the same reason.
-        A re-score that keeps the point, with other mobs, another score or
-        another place to stand, is the same Target.
+        A re-score that keeps the point, with other mobs or another score, is
+        the same Target.
         """
         return other is not None and (self.point, self.why) == (
             other.point,
             other.why,
         )
-
-    @property
-    def served(self) -> Point:
-        """What `DESTINATION` serves for it: `stand` once there, else `point`."""
-        return self.point if self.stand is None else self.stand

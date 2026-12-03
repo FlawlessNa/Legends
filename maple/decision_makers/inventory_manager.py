@@ -273,9 +273,9 @@ class InventoryManager(
                 raise
 
         while not self._confirm_shop_open():
-            self._enable_decision_makers("Rotation")
+            self._enable_decision_makers("Pilot")
             await self._move_to_npc_shop()
-            self._disable_decision_makers("Rotation")
+            self._disable_decision_makers("Pilot")
             await asyncio.sleep(0.5)
             await self._toggle_npc_shop()
 
@@ -287,7 +287,7 @@ class InventoryManager(
             await self._toggle_npc_shop(opening=False)
             await asyncio.sleep(0.5)
 
-        self._enable_decision_makers("Rotation")
+        self._enable_decision_makers("Pilot")
         while True:
             try:
                 await asyncio.wait_for(self._move_back_to_original_map(), timeout=20.0)
@@ -326,7 +326,7 @@ class InventoryManager(
             "SoloRebuff",
             "PetFood",
             "MountFood",
-            "Rotation",
+            "Pilot",
         )
 
     async def _move_to_town_self_door(self):
@@ -390,7 +390,10 @@ class InventoryManager(
                 cast_skill_single_press,
                 priorities.INVENTORY_CLEANUP,
                 block_lower_priority=True,
-                cancel_tasks=[f"Rotation({self.data.ign})"],
+                cancel_tasks=[
+                    f"Pilot({self.data.ign})",
+                    f"Pilot({self.data.ign}) hold",
+                ],
                 args=(
                     self.data.handle,
                     self.data.ign,
@@ -428,7 +431,7 @@ class InventoryManager(
         while True:
             self.data.update_attribute("current_entire_minimap_box")
             if current_box != self.data.current_entire_minimap_box:
-                self._disable_decision_makers("Rotation")
+                self._disable_decision_makers("Pilot")
                 break
             await asyncio.sleep(0.5)
 

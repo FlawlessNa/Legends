@@ -78,10 +78,10 @@ ATOMIC = frozenset(
     }
 )
 
-# Matches `Rotation`'s and `TrialRunner`'s production default
-# (`maple/decision_makers/rotation.py`'s `movements_duration`,
-# `maple/decision_makers/trial_runner.py::DEFAULT_ACTION_DURATION`) - the Action
-# duration cap essentially every live movement compiles against.
+# Matches `TrialRunner`'s production default
+# (`maple/decision_makers/trial_runner.py::DEFAULT_ACTION_DURATION`) - the Action
+# duration cap every Trial's movement compiles against, as the retired
+# `Rotation`'s did. The Pilot's Atomic moves compile uncapped, one move each.
 ACTION_DURATION = 1.0
 
 # `random_delay` yields `uniform(0.95, 1.05) * DELAY` - the most a single Step's delay

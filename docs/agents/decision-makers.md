@@ -48,12 +48,12 @@ MOB_COUNT: Key[int] = Key("mob_count", provider=MobCountProvider)
 
 class Looter(DecisionMaker):
     reads = (MOB_COUNT,)
-    pauses = (Rotation,)
+    pauses = (Pilot,)
     _throttle = 0.5
 
     async def _decide(self) -> None:
         if self.read(MOB_COUNT) == 0:
-            async with self.pause(Rotation, reason="looting"):
+            async with self.pause(Pilot, reason="looting"):
                 await self._loot()
 ```
 
@@ -136,9 +136,9 @@ So a Bot wired wrong fails at startup with a message that names the cause, never
 
 ## Pausing other DecisionMakers
 
-- Declare the classes you may pause: `pauses = (Rotation,)`.
+- Declare the classes you may pause: `pauses = (Pilot,)`.
   Where importing the class would create an import cycle, the entry is its dotted path as a string; assembly resolves it.
-- Hold a Pause for as long as you need it: `async with self.pause(Rotation, reason="..."):`.
+- Hold a Pause for as long as you need it: `async with self.pause(Pilot, reason="..."):`.
   It is released when the block exits, by any route, including your own decision being cancelled.
   Pass `cancel_actions=True` to also cancel the Actions the paused class already sent.
 - A DecisionMaker that needs a human calls `self.pause_for_user(*classes, reason="...")`; only Discord `RESUME` releases it.
@@ -174,7 +174,7 @@ class Rebuffer(DecisionMaker):
 
 ## Adding a rotation
 
-A rotation is a destination source, the targeting policy: it says where the character goes, as a `Target` decided from each Observation, and the one `Rotation` takes it there.
+A rotation is a destination source, the targeting policy: it says where the character goes, as a `Target` decided from each Observation, and the one `Pilot` takes it there.
 Add one without touching the others:
 
 1. **Write the source**, one module under `maple/decision_makers/providers/sources/`, shaped as `DestinationSource` (`providers/destination.py`).
@@ -189,12 +189,14 @@ Add one without touching the others:
 
 ## Cancelling another's Actions, and taking turns
 
-- An Action names the Actions it cancels in `cancel_tasks`, each with `action_name(cls, ign)`, never a string built by hand: `cancel_tasks=[action_name(Rotation, self.data.ign)]`.
+- An Action names the Actions it cancels in `cancel_tasks`, with `action_names(cls, ign)`, never a string built by hand: `cancel_tasks=action_names(Pilot, self.data.ign)`.
+  That is every Action the class sends: `action_name(cls, ign)`, and one more per name in its `side_actions` (the Pilot's hold is `Pilot(<ign>) hold`), so a canceller cannot miss one.
   Declare those classes in `cancels = (...)`, as `pauses` is declared; assembly refuses an entry that resolves to nothing.
 - A DecisionMaker that must send one Action at a time holds a `TurnGate` (the Turn Gate, `CONTEXT.md`), made in `setup()` over its Manager lock: `TurnGate(self._proxies.instance(repr(self), "Lock"))`.
   `await gate.enter()` waits for its turn without blocking the event loop (`gate.try_enter()` takes it only when it is free), `gate.releaser` goes in the Action's `callbacks` so Main Process leaves the gate once the Action is done, `await gate.leave()` leaves it for a decision that sends nothing, and `on_start()` calls `gate.reset()`.
   `MobsHitting` is the example.
-  `gate.leave_now()` leaves it without yielding, for a decision that must not give the event loop away before it ends (`Rotation`).
+  `gate.leave_now()` leaves it without yielding, for a decision that must not give the event loop away before it ends (the `Pilot`, checking that its Atomic move is done).
+- An Action that keeps keys down (`controller.hold_keys`, Desired Keys in `CONTEXT.md`) takes no Turn Gate: send it with `supersedes_itself=True`, and each newer request replaces the running hold instead of cancelling it. The hold releases its keys when its lease lapses, so renew it from every decision; the `Pilot` is the example.
 
 ## Signals
 
@@ -232,6 +234,7 @@ class Looter(DecisionMaker):
   An announcement made before the call does not count, so a DecisionMaker that must not miss one reads `last` first, then waits.
   It raises `SignalNotDeclared` when the Signal is not in `awaits`.
   Cancelling the wait, which a Pause does, leaves nothing behind.
+- A DecisionMaker that decides once per announcement overrides `pace()` to await it (the `Pilot` waits for `OBSERVATION_READY`): the loop awaits `pace()` before each decision, and the wait is not timed as the decision.
 - `self.last(SIGNAL)` returns the latest announcement, whose `.payload` is the payload and `.at` is when it came on the Bot's clock, or None when it has not been announced.
   The Signal must be in `announces` or `awaits`.
 - Assembly refuses the start when a DecisionMaker awaits a Signal that no DecisionMaker or Provider of the Bot announces.
@@ -247,7 +250,7 @@ class CheckStillInMap(DecisionMaker):
     screen_readers = (MINIMAP,)
     reads = (WORLD_MAP, *MinimapRecovery.reads, *Reactions.reads)
     pauses = (
-        Rotation,
+        Pilot,
         "maple.decision_makers.ensure_still_in_map.CheckStillInMap",
         CheckMobsStillSpawn,
         MobsHitting,
@@ -266,7 +269,7 @@ class CheckStillInMap(DecisionMaker):
     async def _decide(self):
         ...
         self.pause_for_user(
-            Rotation, CheckStillInMap, CheckMobsStillSpawn, MobsHitting,
+            Pilot, CheckStillInMap, CheckMobsStillSpawn, MobsHitting,
             reason=f"not on {self.map_name}",
         )
         self._reactions.react("advanced")
