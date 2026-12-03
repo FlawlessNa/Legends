@@ -4,6 +4,10 @@ The `smart` destination source: towards the side most mobs are on.
 The destination is drawn again once the character has stood within `ARRIVAL`
 of it for `TIME_ON_TARGET`: towards the side most mobs are on, when enough are
 around, else anywhere on its platform.
+
+A step towards the mobs is a `mobs` Target, with no mobs named and no facing:
+it aims at a side, not at a spot an attack fires from. Anywhere else is
+`look_around`, Abandon's `abandon`. Its fence is the whole map (`allows`).
 """
 
 from __future__ import annotations
@@ -18,15 +22,16 @@ from botting.core import Key, StartupRefused
 from maple.decision_makers.providers.attacks import ATTACKS
 from maple.decision_makers.providers.map import WORLD_MAP
 from maple.decision_makers.providers.minimap import POSITION
-from maple.decision_makers.providers.perception import (
-    OBSERVATION,
-    ON_SCREEN_POSITION,
-)
+from maple.decision_makers.providers.perception import ON_SCREEN_POSITION
+
+from .target import Target
 
 if TYPE_CHECKING:
     from maple.decision_makers.perception import Observation, SeenMob
     from maple.decision_makers.providers.destination import DestinationProvider
     from maple.model.navigation import Point
+
+    from .target import Why
 
 
 class SmartSource:
@@ -41,11 +46,10 @@ class SmartSource:
     that many are around, an attack would fire.
     """
 
-    #: What it reads through the Provider: the latest Observation, with the
-    #: character's box, the mobs and the Camera that placed them, the map, and
-    #: the position.
+    #: What it reads through the Provider: the character's last box, the map,
+    #: the position and the attacks. The Observation, with the mobs and the
+    #: Camera that placed them, is handed to it.
     needs: ClassVar[tuple[Key[Any], ...]] = (
-        OBSERVATION,
         ON_SCREEN_POSITION,
         WORLD_MAP,
         POSITION,
@@ -81,52 +85,61 @@ class SmartSource:
         #: when it was.
         self._first_time_on_target = True
         self._last_target_reached_at = 0.0
+        #: Why it heads for the destination it holds.
+        self._why: Why = "look_around"
 
-    def next(self) -> Point:
+    def target(self, observation: Observation) -> Target:
         """
         The current destination until the character has stood within `ARRIVAL`
-        of it for `TIME_ON_TARGET`, then the next one. An unsure position holds
-        the destination.
+        of it for `TIME_ON_TARGET`, then the next one, from the mobs on
+        `observation`. An unsure position holds the destination.
         """
         provider = self.provider
         target = provider.checked_destination()
+        kept = Target(target, self._why)
         reading = provider.position()
         if reading.value is None:
-            return target
+            return kept
         position = (reading.value.x, reading.value.y)
         if math.dist(position, target) > self.ARRIVAL:
             self._first_time_on_target = True
-            return target
+            return kept
 
         # On target: has it been for longer than TIME_ON_TARGET?
         if self._first_time_on_target:
             provider.target_reached(position, target)
             self._first_time_on_target = False
             self._last_target_reached_at = time.perf_counter()
-            return target
+            return kept
         elif time.perf_counter() - self._last_target_reached_at < self.TIME_ON_TARGET:
-            return target
+            return kept
 
         # Reached once it has stood on target for longer than TIME_ON_TARGET.
         self._first_time_on_target = True
-        # Check for mobs in the vicinity, on the latest Observation (#706).
-        observation = provider.read(OBSERVATION)
+        # Check for mobs in the vicinity, on the Observation (#706).
         on_screen_pos = observation.on_screen or provider.data.peek(ON_SCREEN_POSITION)
         if on_screen_pos is not None:
             mobs = [mob for mob in observation.mobs if _near(mob.box, on_screen_pos)]
             if len(mobs) >= max(self.mob_count_threshold, self.MIN_MOBS_THRESHOLD):
                 stepped = self._step_towards_mobs(mobs, observation, target)
                 if stepped is not None:
-                    return stepped
+                    self._why = "mobs"
+                    return Target(stepped, "mobs")
 
+        self._why = "look_around"
         platform = provider.destination_platform()
         if platform is None:
-            return provider.random_point()
-        return provider.world_map().random_point((platform,))
+            return Target(provider.random_point(), "look_around")
+        return Target(provider.world_map().random_point((platform,)), "look_around")
 
-    def abandon(self) -> Point:
+    def abandon(self, observation: Observation) -> Target:
         """A fresh random point on a platform a Path reaches."""
-        return self.provider.random_point()
+        self._why = "abandon"
+        return Target(self.provider.random_point(), "abandon")
+
+    def allows(self, point: Point) -> bool:
+        """Every point: it rotates on the whole map."""
+        return True
 
     def _step_towards_mobs(
         self, mobs: Sequence[SeenMob], observation: Observation, target: Point

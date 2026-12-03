@@ -172,6 +172,13 @@ settings:
   # `rotation: hunting_area`.
   # rotation: hunting_area
   # hunting_area: right_corner
+  # How `hunting_area` picks a spot: it scores each by the mobs your attacks
+  # reach from there, divided by the seconds of travel to it plus
+  # `hunt_travel_offset` (default 1.0). A larger offset favours groups further
+  # away over a lone mob nearby. It switches to another spot only when that one
+  # scores `hunt_switch_margin` (default 0.25: 25%) more than its own.
+  # hunt_travel_offset: 1.0
+  # hunt_switch_margin: 0.25
 
   # Teleport is used for movement where available. Set true for classes where
   # it misbehaves.

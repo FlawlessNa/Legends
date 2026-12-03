@@ -575,14 +575,28 @@ _Avoid_: Zone, spot, region, feature — a feature was a hand-drawn region of th
 retired map files.
 
 **Destination source**:
-What a rotation is: the one class that says where the character goes next,
-named by the profile's `rotation` (`random`, `smart`, `hunting_area`) and
-served by the Destination Provider. It gives the current destination until it
-is reached or no longer allowed, and a different one on Movement recovery's
-Abandon. Every source is travelled by the same `Rotation`: rotations differ in
-where to go, never in how.
+What a rotation is: the targeting policy, the one class that says where the
+character goes, named by the profile's `rotation` (`random`, `smart`,
+`hunting_area`) and served by the Destination Provider. From each Observation
+it decides a Target, and a different one on Movement recovery's Abandon; it
+says which points are inside its fence. A new rotation (a higher-level
+character, other skills) is a new source with its own settings, never a new
+DecisionMaker. Every source is travelled by the same `Rotation`: rotations
+differ in where to go, never in how. It captures and detects nothing.
 _Avoid_: Rotation, rotation mode — `Rotation` is the one DecisionMaker that
-moves the character to a source's destinations.
+moves the character to a source's Targets.
+
+**Target**:
+What a Destination source decides from an Observation: the point the character
+goes to; why (`mobs`, `look_around`, `abandon`, `crowded_out`, or `claimed`
+while a Claim holds `DESTINATION` and serves its point); the mobs it aims at;
+and the facing to arrive with. `DESTINATION` serves its point. The
+`hunting_area` source scores standing spots by the mobs this character's
+Attacks reach from them per second of travel, re-scores them on every
+Observation, and switches to another only past a margin.
+_Avoid_: Destination, for the decision — `DESTINATION` is the Data Key that
+serves a Target's point; Target Timeout's target is a Movement Plan's, not
+this.
 
 **Settled**:
 Another player has stayed in the Hunting Area. It starts when the samples that
@@ -603,8 +617,8 @@ files, and which skills attack is the profile's.
 **Attack**:
 A skill in the profile's `attacks`, with its `min_mobs`: how many mobs must be in
 its Reach for it to be cast. The list is ordered, and the first Attack that would
-fire is cast; the Hunting Area rotation ranks spots by the earliest one that
-would fire there. A one-sided Attack faces the closest mob or the larger group,
+fire is cast; the Hunting Area rotation scores a spot by the mobs the earliest
+one that would fire there reaches. A one-sided Attack faces the closest mob or the larger group,
 as the profile's `facing` says.
 _Avoid_: Training skill, main skill (both were the one skill the retired
 `training_skill` named), mob threshold (the retired `mob_count_threshold`).

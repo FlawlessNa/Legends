@@ -37,7 +37,7 @@ from maple.decision_makers.recovery import MovementRecovery
 from maple.model.navigation import FootholdGraph
 from maple.model.world import WorldMap
 from maple.screen.position import PositionSource, VirtualPosition
-from maple.telemetry_events import MOVEMENT_TARGET_REACHED
+from maple.telemetry_events import DESTINATION_TARGET, MOVEMENT_TARGET_REACHED
 from tests.test_maple.movement_lab import corpus
 from tests.test_maple.movement_lab.fixture_maps import portal_pair, rope_grab
 from tests.test_maple.serving import attack, destination, override, pathing
@@ -270,7 +270,8 @@ def test_a_wander_claim_wanders_the_platforms_whatever_the_mode() -> None:
 
     assert data.read(DESTINATION) != (150.0, 0.0)
     assert PORTALS.platform_at(data.read(DESTINATION)) is not None
-    assert emitted == [MOVEMENT_TARGET_REACHED]
+    # Arrived, the wander draws another point: the Target changes, claimed.
+    assert emitted == [MOVEMENT_TARGET_REACHED, DESTINATION_TARGET]
 
 
 # --- the ladder check before a cast ------------------------------------------

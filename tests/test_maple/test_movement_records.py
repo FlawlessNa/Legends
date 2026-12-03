@@ -516,14 +516,20 @@ TARGET = (100.0, 0.0)
 
 
 class _Owner:
-    """`DestinationProvider`, which judges arrival, and what it emitted."""
+    """
+    `DestinationProvider`, which judges arrival, and the arrivals it recorded:
+    its other records (`destination.target`) are not these tests'.
+    """
 
     def __init__(self, provider: DestinationProvider) -> None:
         self.data = provider.data
         self.emitted: list[tuple[str, Mapping[str, object]]] = []
-        provider.emit = lambda event_type, payload=None: self.emitted.append(  # type: ignore[method-assign]
-            (event_type, payload or {})
-        )
+
+        def emit(event_type: str, payload: Mapping[str, object] | None = None) -> None:
+            if event_type == MOVEMENT_TARGET_REACHED:
+                self.emitted.append((event_type, payload or {}))
+
+        provider.emit = emit  # type: ignore[method-assign]
 
 
 def _owner(position: tuple[float, float], *, smart: bool = False) -> _Owner:

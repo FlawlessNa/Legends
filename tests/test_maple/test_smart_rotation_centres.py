@@ -17,7 +17,7 @@ from maple.decision_makers.mob_detection import (
     mobs_in_virtual_px,
 )
 from maple.decision_makers.perception import SeenMob
-from maple.decision_makers.providers import DESTINATION
+from maple.decision_makers.providers import DESTINATION, OBSERVATION
 from maple.model.world import WorldMap
 from maple.screen.position import Camera, PositionSource, VirtualPosition
 from tests.test_maple.movement_lab.fixture_maps import walk_corridor
@@ -77,7 +77,7 @@ def _target(
     source._first_time_on_target = False
     source._last_target_reached_at = 0.0
     source.TIME_ON_TARGET = 0.0
-    return source.next()
+    return source.target(data.read(OBSERVATION)).point
 
 
 @pytest.mark.parametrize(

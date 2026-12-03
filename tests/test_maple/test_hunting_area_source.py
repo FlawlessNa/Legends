@@ -1,18 +1,22 @@
 """
-The `hunting_area` destination source (#579, #571 spec section 7): where a cast
-fires inside the Hunting Area, else the cell seen least
-recently, and away from players who have settled.
+The `hunting_area` destination source, the targeting policy (#579, #571 spec
+section 7, #708): the spot inside the Hunting Area whose attacks reach the most
+mobs per second of travel, else the cell seen least recently, and away from
+players who have settled.
 
 Faked at the BotData level, with the mobs' detection stubbed: no game client.
 The Provider is built as assembly builds it (`serving.destination`), with the
 area's keys and `ATTACKS` as stand-ins. The client is drawn 1:1 with its play
 area, so a client px is a virtual px; the clock is the Bot's, and only moves
-when a test moves it.
+when a test moves it. With no Path planned on the Bot, a travel time is the
+straight line at `GUESSED_SPEED`, unless a test gives the times (`travel=`) or
+a foothold graph (`graph=`). The offset is the default's, 1 s.
 """
 
 import math
 import random
-from collections.abc import Sequence
+import sys
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -21,6 +25,7 @@ import pytest
 
 from botting.core import BotData, StartupRefused
 from botting.screen import Frame, Reading
+from game_data.catalogue import Rope
 from maple.decision_makers.mob_detection import (
     mob_boxes_in_virtual_px,
     mobs_in_virtual_px,
@@ -35,23 +40,26 @@ from maple.decision_makers.providers import (
     AreaPresence,
     Attack,
     DestinationProvider,
+    Target,
 )
 from maple.decision_makers.providers.hunting_area import NEAR, NOBODY, free_share
+from maple.decision_makers.providers.pathing import PathingProvider
 from maple.decision_makers.providers.sources.hunting_area import (
     HuntingAreaSource,
-    best_spot,
+    aimed,
+    candidates,
     fires,
     reaches,
+    score,
     spots,
 )
 from maple.model.characters.reach import Reach, armed
+from maple.model.mechanics.physics import VRPhysics
+from maple.model.navigation import FootholdGraph
 from maple.model.world import HuntingArea, MinimapTransform, MobBody, Stretch, WorldMap
 from maple.model.world.hunting_area import on_stretches
 from maple.screen.position import Camera, PositionSource, VirtualPosition
-from maple.telemetry_events import (
-    MOVEMENT_TARGET_REACHED,
-    ROTATION_DESTINATION_PICKED,
-)
+from maple.telemetry_events import DESTINATION_TARGET, MOVEMENT_TARGET_REACHED
 from tests.test_maple.serving import attack, destination, observed, override
 from tests.test_maple.test_hunting_area import chain, fixture_map, platform
 from tests.test_maple.test_reach import CATALOGUE, POWER_STRIKE, SLASH_BLAST, SWORD
@@ -122,10 +130,20 @@ class Scene:
         world: WorldMap = WORLD,
         area: HuntingArea = AREA,
         body: tuple[int, int] = (5, 20),
+        travel: Callable[[Point], float | None] | None = None,
+        graph: FootholdGraph | None = None,
+        hunt_travel_offset: float = 1.0,
+        hunt_switch_margin: float = 0.25,
     ) -> None:
         """
         :param body: Each mob's box on the client: how far each side of its
             feet, and how tall.
+        :param travel: The seconds to each spot, whatever the start, in place
+            of the straight line.
+        :param graph: The foothold graph the travel is searched on, as
+            `PathingProvider` would serve it.
+        :param hunt_travel_offset: The profile's, for the Provider.
+        :param hunt_switch_margin: The profile's, for the Provider.
         """
         self.here = here
         self._camera = camera
@@ -143,6 +161,10 @@ class Scene:
                 (event_type, payload)
             ),
         )
+        if graph is not None:
+            # The module, which the package's `pathing` function shadows.
+            pathing_module = sys.modules[PathingProvider.__module__]
+            monkeypatch.setattr(pathing_module, "ready_graph", lambda _: graph)
         self.image = Frame(np.zeros((600, 1000, 3), np.uint8), CLIENT, 0.0, True, True)
         self.provider = destination(
             world,
@@ -156,18 +178,18 @@ class Scene:
             stretches=area.stretches(world),
             presence=NOBODY,
             attacks=attacks,
+            hunt_travel_offset=hunt_travel_offset,
+            hunt_switch_margin=hunt_switch_margin,
         )
+        if travel is not None:
+            monkeypatch.setattr(
+                self.provider,
+                "travel_times",
+                lambda _start, spots: [travel(spot) for spot in spots],
+            )
         source = self.provider.source
         assert isinstance(source, HuntingAreaSource)
         self.source = source
-        look = source._look  # pyright: ignore[reportPrivateUsage]
-
-        def counted(now: float, others: Sequence[Point]) -> Any:  # noqa: ANN401 - a Look
-            found = look(now, others)
-            self.looks += found.sighted
-            return found
-
-        monkeypatch.setattr(source, "_look", counted)
 
     # --- what the Provider reads ---
 
@@ -269,8 +291,21 @@ class Scene:
         """`DESTINATION` refreshed, as `Rotation` refreshes it."""
         return self.provider.data.refresh(DESTINATION)
 
+    def target(self) -> Target:
+        """The Target, `DESTINATION` refreshed for it."""
+        return self.provider.target()
+
     def picked(self) -> list[dict[str, Any]]:
-        return [p for t, p in self.emitted if t == ROTATION_DESTINATION_PICKED]
+        """Each `destination.target`: where, why, and how many mobs aimed at."""
+        return [
+            {"x": p["x"], "y": p["y"], "why": p["why"], "mobs": len(p["mobs"])}
+            for t, p in self.emitted
+            if t == DESTINATION_TARGET
+        ]
+
+    def said(self) -> list[dict[str, Any]]:
+        """Each `destination.target` payload, whole."""
+        return [p for t, p in self.emitted if t == DESTINATION_TARGET]
 
     def arrivals(self) -> int:
         return sum(1 for t, _ in self.emitted if t == MOVEMENT_TARGET_REACHED)
@@ -300,8 +335,11 @@ def test_with_no_attacks_it_refuses_the_start() -> None:
         )
 
 
-def test_its_constants_start_where_the_spec_says() -> None:
-    assert (HuntingAreaSource.ARRIVAL, HuntingAreaSource.LOOK_EVERY) == (64, 0.75)
+def test_its_constants_and_settings_start_where_the_spec_says(scene: Any) -> None:  # noqa: ANN401
+    provider = scene().provider
+
+    assert HuntingAreaSource.ARRIVAL == 64
+    assert (provider.travel_offset, provider.switch_margin) == (1.0, 0.25)
 
 
 # --- which spot ----------------------------------------------------------------------
@@ -487,41 +525,39 @@ def test_looking_around_an_area_all_on_screen_moves_on_from_the_cell_it_is_in(
 # --- when it picks ------------------------------------------------------------------
 
 
-def test_it_keeps_its_destination_until_arrival_then_stands_and_looks_every_0_75_s(
+def test_it_rescores_on_every_observation_stands_at_its_spot_and_drops_it_when_nothing_fires(
     scene: Any,  # noqa: ANN401
 ) -> None:
     found = scene(mobs=[(200.0, 0.0), (220.0, 0.0), (240.0, 0.0)])
     assert found.next() == (240.0, 0.0)
-    assert found.looks == 1
 
-    # On its way, 80 px off: kept, and no look.
+    # On its way, 80 px off: kept.
     found.move((320.0, 0.0))
     assert found.next() == (240.0, 0.0)
-    assert (found.looks, found.arrivals()) == (1, 0)
+    assert found.arrivals() == 0
 
-    # Within 64 px: arrived, recorded once, and a look; the spot still reaches
-    # its three mobs, so the character stands there: where it is, so no walk
-    # is planned for the last 10 px (#689).
+    # Within 64 px: arrived, recorded once; the spot still reaches its three
+    # mobs, so the character stands there: where it is, so no walk is planned
+    # for the last 10 px (#689). Pushed a few px, it stands there.
     found.move((250.0, 0.0))
     assert found.next() == (250.0, 0.0)
-    assert (found.looks, found.arrivals()) == (2, 1)
-
-    # Standing: a look at most every 0.75 s; pushed a few px, it stands there.
-    found.clock.now = 0.5
+    assert found.target() == Target(
+        (240.0, 0.0),
+        "mobs",
+        found.target().mobs,
+        None,
+        pytest.approx(3 / (10 / 125 + 1.0)),  # pyright: ignore[reportArgumentType]
+        stand=(250.0, 0.0),
+    )
     found.move((255.0, 0.0))
     assert found.next() == (255.0, 0.0)
-    assert found.looks == 2
-    found.clock.now = 0.8
-    assert found.next() == (255.0, 0.0)
-    assert (found.looks, found.arrivals()) == (3, 1)
+    assert found.arrivals() == 1
     assert len(found.picked()) == 1  # no refresh that kept it said anything
 
-    # The mobs are gone at the next look: it picks again.
+    # The mobs are gone on the next Observation: it looks around at once.
     found.mobs = []
-    found.clock.now = 1.6
     after = found.next()
     assert after != (240.0, 0.0)
-    assert found.looks == 4
     assert [p["why"] for p in found.picked()] == ["mobs", "look_around"]
 
 
@@ -579,25 +615,299 @@ def test_a_mob_is_reached_by_one_client_px_at_the_frames_scale(
     assert pick(600) == "look_around"
 
 
+# --- the score (#708) ---------------------------------------------------------------
+
+#: Two Platforms joined by a rope, with a minimap: the floor at y 0 from x 0 to
+#: 1000, and a ledge at y -250 from 0 to 300, the rope at x 150 from -248 to
+#: -40. At `ROPE_PHYSICS` the ledge's middle is 6.1 s from (150, 0), up the
+#: rope, and (453, 0) on the floor 3.0 s.
+ROPED = replace(
+    fixture_map(
+        footholds=chain(1, (0, 0), (1000, 0)) + chain(20, (0, -250), (300, -250)),
+        ropes=(Rope("map", 1, 150, -248, -40, False, True, 0),),
+    ),
+    minimap=MinimapTransform((500, 1500), 4),
+)
+#: Walks 101 px/s and climbs 32 px/s: slow up a rope.
+ROPE_PHYSICS = VRPhysics(
+    walk_speed=101.0,
+    jump_speed=400.0,
+    gravity=1000.0,
+    fall_speed=1e6,
+    climb_speed=32.0,
+    teleport_reach=150.0,
+)
+#: Holds both of `ROPED`'s Platforms.
+ROPED_AREA = HuntingArea(0, -300, 1000, 50, "roped")
+#: Shows x -200 to 800 and y -400 to 200: both Platforms.
+ROPED_VIEW = Camera(-200, -400, 1.0, 2.0, CLIENT)
+
+
+def test_one_mob_is_gone_for_from_the_spot_nearest_by_travel(scene: Any) -> None:  # noqa: ANN401
+    # Power Strike reaches 22 to 73 px in front: from 552.5 facing right, or
+    # 647.5 facing left. 552.5 is the nearer in a straight line.
+    straight = scene(mobs=[(600.0, 0.0)], attacks=(POWER_STRIKE_1,))
+    by_travel = scene(
+        mobs=[(600.0, 0.0)],
+        attacks=(POWER_STRIKE_1,),
+        travel=lambda spot: 3.0 if spot[0] < 600 else 1.0,
+    )
+
+    assert straight.target().point == (552.5, 0.0)
+    assert straight.target().facing == "right"
+    found = by_travel.target()
+    assert (found.point, found.why, found.facing) == ((647.5, 0.0), "mobs", "left")
+    assert found.score == pytest.approx(1 / (1.0 + 1.0))
+    assert len(found.mobs) == 1
+
+
+def test_a_mob_further_on_the_same_platform_beats_one_up_a_rope(scene: Any) -> None:  # noqa: ANN401
+    graph = FootholdGraph.build(ROPED, ROPE_PHYSICS)
+    up, along = (150.0, -250.0), (453.0, 0.0)
+    times = graph.travel_times((150.0, 0.0), [up, along])
+    assert times == [pytest.approx(6.09, abs=0.01), pytest.approx(3.0)]
+    assert math.dist((150.0, 0.0), up) < math.dist((150.0, 0.0), along)
+
+    found = scene(
+        world=ROPED,
+        area=ROPED_AREA,
+        camera=ROPED_VIEW,
+        here=(150.0, 0.0),
+        mobs=[up, along],
+        attacks=(attack(1),),
+        graph=graph,
+    )
+
+    target = found.target()
+    assert (target.point, target.why) == (along, "mobs")
+    assert target.score == pytest.approx(1 / (3.0 + 1.0))
+
+
+@pytest.mark.parametrize(
+    ("group_seconds", "winner"),
+    [(4.0, (220.0, 0.0)), (10.0, (600.0, 0.0))],
+    ids=["group-at-4-s", "group-at-10-s"],
+)
+def test_a_group_beats_a_nearer_lone_mob_unless_it_is_much_further(
+    scene: Any,  # noqa: ANN401
+    group_seconds: float,
+    winner: Point,
+) -> None:
+    """
+    A lone mob 2 s away scores 1 / 3 = 0.33. Three mobs 4 s away score
+    3 / 5 = 0.6 and win; 10 s away, 3 / 11 = 0.27, and the lone mob wins.
+    """
+    found = scene(
+        mobs=[(200.0, 0.0), (210.0, 0.0), (220.0, 0.0), (600.0, 0.0)],
+        attacks=(attack(3), attack(1)),
+        travel=lambda spot: 2.0 if spot[0] > 500 else group_seconds,
+    )
+
+    target = found.target()
+
+    assert target.point == winner
+    assert len(target.mobs) == (3 if winner[0] < 500 else 1)
+    assert target.score == pytest.approx(
+        3 / (group_seconds + 1) if winner[0] < 500 else 1 / 3
+    )
+
+
+def test_a_mob_moving_10_px_keeps_the_target_and_one_walking_off_is_followed(
+    scene: Any,  # noqa: ANN401
+) -> None:
+    found = scene(mobs=[(600.0, 0.0)], attacks=(attack(1),))
+    assert found.next() == (600.0, 0.0)
+
+    for x in (610.0, 590.0, 600.0):
+        found.mobs = [(x, 0.0)]
+        assert found.next() == (600.0, 0.0)
+    assert len(found.picked()) == 1
+
+    # Out of reach from 600: followed.
+    found.mobs = [(760.0, 0.0)]
+    assert found.next() == (760.0, 0.0)
+    assert [p["x"] for p in found.picked()] == [600.0, 760.0]
+
+
+@pytest.mark.parametrize(
+    ("seconds", "margin", "switched"),
+    [(2 / 3, 0.25, False), (1 / 3, 0.25, True), (1 / 3, 0.6, False)],
+    ids=["20%-better-kept", "50%-better-switches", "50%-under-a-60%-margin"],
+)
+def test_another_spot_takes_over_only_by_the_switch_margin(
+    scene: Any,  # noqa: ANN401
+    seconds: float,
+    margin: float,
+    switched: bool,
+) -> None:
+    """The target, 1 s away, scores 1 / 2; a spot `seconds` away, 1 / (1 + `seconds`)."""
+    times = {600.0: 1.0, 300.0: 99.0}
+    found = scene(
+        mobs=[(600.0, 0.0)],
+        attacks=(attack(1),),
+        travel=lambda spot: times[spot[0]],
+        hunt_switch_margin=margin,
+    )
+    assert found.next() == (600.0, 0.0)
+
+    times[300.0] = seconds
+    found.mobs = [(600.0, 0.0), (300.0, 0.0)]
+
+    assert found.next() == ((300.0, 0.0) if switched else (600.0, 0.0))
+
+
+def test_the_offset_sets_how_much_a_group_outweighs_a_nearer_lone_mob(
+    scene: Any,  # noqa: ANN401
+) -> None:
+    """Lone at 2 s, three at 10 s: 1 / 3 beats 3 / 11 at 1 s; 1 / 7 loses to 3 / 15 at 5 s."""
+
+    def target(offset: float) -> Point:
+        found = scene(
+            mobs=[(200.0, 0.0), (210.0, 0.0), (220.0, 0.0), (600.0, 0.0)],
+            attacks=(attack(3), attack(1)),
+            travel=lambda spot: 2.0 if spot[0] > 500 else 10.0,
+            hunt_travel_offset=offset,
+        )
+        return found.target().point
+
+    assert target(1.0) == (600.0, 0.0)
+    assert target(5.0) == (220.0, 0.0)
+
+
+def test_a_spot_no_path_reaches_is_not_gone_for(scene: Any) -> None:  # noqa: ANN401
+    found = scene(
+        mobs=[(200.0, 0.0), (210.0, 0.0), (220.0, 0.0), (600.0, 0.0)],
+        attacks=(attack(3), attack(1)),
+        travel=lambda spot: 2.0 if spot[0] > 500 else None,
+    )
+
+    assert found.target().point == (600.0, 0.0)
+
+
+def test_with_no_mob_in_sight_it_looks_around(scene: Any) -> None:  # noqa: ANN401
+    found = scene(mobs=[])
+
+    target = found.target()
+
+    assert (target.why, target.mobs, target.facing, target.score) == (
+        "look_around",
+        (),
+        None,
+        None,
+    )
+
+
+def test_a_look_around_gives_way_to_a_mob_as_soon_as_one_is_in_sight(
+    scene: Any,  # noqa: ANN401
+) -> None:
+    found = scene(mobs=[], attacks=(attack(1),))
+    assert found.target().why == "look_around"
+
+    found.mobs = [(700.0, 0.0)]
+
+    assert found.target().point == (700.0, 0.0)
+    assert [p["why"] for p in found.picked()] == ["look_around", "mobs"]
+
+
+def test_abandons_point_is_kept_until_arrival_whatever_is_in_sight(
+    scene: Any,  # noqa: ANN401
+) -> None:
+    found = scene(mobs=[], attacks=(attack(1),))
+    found.source.rng = random.Random(3)
+    found.next()
+    abandoned = found.provider.abandon()
+    while abandoned is None or math.dist(abandoned, (500.0, 0.0)) < 200:
+        abandoned = found.provider.abandon()
+
+    found.mobs = [(700.0, 0.0)]
+    assert found.next() == abandoned
+    found.move(abandoned)
+    found.next()
+    assert found.target().why == "mobs"
+
+
+def test_the_target_is_said_with_its_mobs_facing_score_and_frame(
+    scene: Any,  # noqa: ANN401
+) -> None:
+    found = scene(mobs=[(600.0, 0.0)], attacks=(POWER_STRIKE_1,))
+
+    found.next()
+
+    (said,) = found.said()
+    assert said == {
+        "why": "mobs",
+        "x": 552.5,
+        "y": 0.0,
+        "mobs": [[600.0, 0.0]],
+        "facing": "right",
+        "score": round(1 / (52.5 / 125 + 1.0), 4),
+        "frame_at": 0.0,
+    }
+
+
+def test_the_fence_is_the_stretches_outside_near_of_a_settled_player(
+    scene: Any,  # noqa: ANN401
+) -> None:
+    found = scene()
+
+    assert found.source.allows((500.0, 0.0))
+    assert not found.source.allows((500.0, -500.0))  # on no stretch
+    assert not found.source.allows((1100.0, 0.0))  # outside the rectangle
+    found.settle((450.0, 0.0))
+    assert not found.source.allows((500.0, 0.0))
+    assert found.source.allows((900.0, 0.0))
+
+
+def test_near_a_settled_player_the_settled_rules_decide(scene: Any) -> None:  # noqa: ANN401
+    """
+    A group within `NEAR` of a settled player is not counted, however well it
+    scores; with no cell free of them, the character stays (crowded out).
+    """
+    found = scene(
+        mobs=[(200.0, 0.0), (210.0, 0.0), (220.0, 0.0), (900.0, 0.0)],
+        attacks=(attack(3), attack(1)),
+        travel=lambda spot: 0.0 if spot[0] < 500 else 5.0,
+    )
+    assert found.target().point == (220.0, 0.0)
+
+    found.settle((150.0, 0.0))
+    assert found.target().point == (900.0, 0.0)
+
+    found.presence(
+        AreaPresence(settled=True, others=((150.0, 0.0),), free_share=0.0, inside=1)
+    )
+    assert found.target().why == "crowded_out"
+
+
 # --- with no Camera ------------------------------------------------------------------
 
 
-def test_with_no_camera_an_allowed_destination_is_kept_and_a_pick_looks_around(
+def test_with_no_camera_the_target_is_kept_and_stood_at(
     scene: Any,  # noqa: ANN401
 ) -> None:
+    """Nothing is scored on an Observation whose Camera is not read (#708)."""
     found = scene(mobs=[(200.0, 0.0), (220.0, 0.0), (240.0, 0.0)])
     assert found.next() == (240.0, 0.0)
 
     found.camera = None
     found.move((400.0, 0.0))
     assert found.next() == (240.0, 0.0)
-
-    # Arrived, the look sees no mob: a look-around, though the mobs are there.
     found.move((240.0, 0.0))
-    found.next()
-    assert found.looks == 1
-    assert found.picked()[-1]["why"] == "look_around"
-    assert found.picked()[-1]["mobs"] == 0
+    assert found.next() == (240.0, 0.0)
+
+    assert [p["why"] for p in found.picked()] == ["mobs"]
+
+
+def test_with_no_camera_a_look_around_moves_on_once_reached(
+    scene: Any,  # noqa: ANN401
+) -> None:
+    found = scene(here=(360.0, 0.0), camera=None)
+    found.keep_to(STRETCHES[:1])
+    first = found.next()
+    found.move(first)
+
+    assert found.next() != first
+    assert [p["why"] for p in found.picked()] == ["look_around", "look_around"]
 
 
 # --- other players ---------------------------------------------------------------------
@@ -661,7 +971,8 @@ def test_crowded_out_it_stays_at_the_last_sure_position_and_says_so_once(
     assert found.next() == (520.0, 0.0)
     found.move(None)
     assert found.next() == (520.0, 0.0)
-    assert found.source.abandon() == (520.0, 0.0)
+    observation = found.provider.data.read(OBSERVATION)
+    assert found.source.abandon(observation).point == (520.0, 0.0)
     assert found.next() == (520.0, 0.0)
 
     whys = [p["why"] for p in found.picked()]
@@ -767,6 +1078,8 @@ def test_over_a_long_run_every_destination_is_on_a_stretch_unless_crowded_out(
 
 #: Virtual px are client px: one client px of overlap is one virtual px.
 ONE = (1.0, 1.0)
+#: The fixture attack's reach: two-sided, 100 px each side of the feet.
+WIDE = attack(1).reach
 
 
 def box(x: float, y: float = 0.0, half: float = 30.0, height: float = 40.0) -> Any:  # noqa: ANN401
@@ -821,41 +1134,53 @@ def test_an_attack_fires_where_it_reaches_its_min_mobs() -> None:
     assert fires((0.0, 0.0), mobs, SWORDSMAN, scale=ONE) is None
 
 
-def test_the_best_spot_is_on_a_stretch_nearest_a_mob() -> None:
+def test_a_candidate_is_a_spot_on_a_stretch_nearest_a_mob() -> None:
     flat = STRETCHES[0]
     assert flat.platform is FLAT
 
     # A mob beside the stretch's end: the spot is the end.
-    found = best_spot((flat,), [box(1050.0)], (attack(1),), here=None, scale=ONE)
+    found = candidates((flat,), [box(1050.0)], (attack(1),), scale=ONE)
 
-    assert found == ((1000.0, 0.0), 1)
-    assert best_spot((flat,), [], (attack(1),), here=None, scale=ONE) is None
+    assert found == [((1000.0, 0.0), 0, 1)]
+    assert candidates((flat,), [], (attack(1),), scale=ONE) == []
     assert HIGH in {s.platform for s in STRETCHES}
 
 
-def test_the_best_spot_prefers_where_slash_blast_fires_over_where_only_power_strike_does() -> (
-    None
-):
+def test_a_candidate_names_the_earliest_attack_firing_there_and_its_mobs() -> None:
     flat = STRETCHES[0]
     group = [box(300.0), box(330.0), box(360.0)]
     lone = [box(600.0)]
 
-    # The lone mob's spot is the nearest to the character, and a mob there is
-    # reached by Power Strike alone.
-    found = best_spot((flat,), group + lone, SWORDSMAN, here=(620.0, 0.0), scale=ONE)
+    found = {
+        spot: (index, count)
+        for spot, index, count in candidates(
+            (flat,), group + lone, SWORDSMAN, scale=ONE
+        )
+    }
 
     # From 377.5, the reach facing left is centred on the middle mob, and
-    # reaches all three: the nearest such spot to 620.
-    assert found == ((377.5, 0.0), 3)
+    # Slash Blast reaches all three; from 552.5, Power Strike reaches the lone
+    # one.
+    assert found[(377.5, 0.0)] == (0, 3)
+    assert found[(552.5, 0.0)] == (1, 1)
 
 
-def test_the_best_spot_still_picks_a_lone_mob_when_no_group_exists() -> None:
-    flat = STRETCHES[0]
+def test_a_one_sided_cast_is_aimed_at_the_side_reaching_more() -> None:
+    reach = armed(POWER_STRIKE, SWORD, CATALOGUE).reach
+    left = [box(-50.0)]
+    right = [box(50.0), box(60.0)]
 
-    found = best_spot((flat,), [box(600.0)], SWORDSMAN, here=(100.0, 0.0), scale=ONE)
+    assert aimed((0.0, 0.0), left + right, reach, scale=ONE) == ("right", tuple(right))
+    assert aimed((0.0, 0.0), left, reach, scale=ONE) == ("left", tuple(left))
+    # A two-sided reach faces nothing.
+    assert aimed((0.0, 0.0), left, WIDE, scale=ONE) == (None, tuple(left))
 
-    # From 552.5, the reach facing right is centred on it: the nearer side.
-    assert found == ((552.5, 0.0), 1)
+
+def test_the_score_is_the_mobs_per_second_of_travel_and_offset() -> None:
+    assert score(1, 2.0, 1.0) == pytest.approx(1 / 3)
+    assert score(3, 4.0, 1.0) == pytest.approx(0.6)
+    assert score(3, 10.0, 1.0) == pytest.approx(3 / 11)
+    assert score(2, 0.0, 1.0) == 2.0
 
 
 def test_a_bubbling_standing_anywhere_on_a_stretch_of_test1_is_reached_from_a_spot_tried() -> (
@@ -866,7 +1191,7 @@ def test_a_bubbling_standing_anywhere_on_a_stretch_of_test1_is_reached_from_a_sp
     standing Bubbling's detected feet sit on its platform's line (median 0.4
     virtual px), as our character's do (0.3): the detection compares like with
     like, and a mob standing on a stretch, from its end to its end, is reached
-    from one of the spots `best_spot` tries, at the run's scale.
+    from one of the spots tried, at the run's scale.
     """
     bubbling = MobBody(-31, -66, 26, 0)
     run_scale = (1920 / 1366, 1080 / 768)
@@ -877,10 +1202,10 @@ def test_a_bubbling_standing_anywhere_on_a_stretch_of_test1_is_reached_from_a_sp
             assert y is not None
             mob = bubbling.at((x, y, x, y), (1.0, 1.0))
 
-            found = best_spot((stretch,), [mob], RUN_ATTACKS, None, scale=run_scale)
+            found = candidates((stretch,), [mob], RUN_ATTACKS, scale=run_scale)
 
-            assert found is not None, (x, y)
-            assert found[0][1] == y
+            assert found, (x, y)
+            assert all(spot[1] == y for spot, _, _ in found)
 
 
 def test_the_spots_tried_are_under_the_mob_and_where_each_reach_is_centred_on_it() -> (
@@ -904,18 +1229,18 @@ def test_the_spots_tried_are_under_the_mob_and_where_each_reach_is_centred_on_it
     ]
 
 
-def test_a_spot_no_attack_fires_at_is_not_picked() -> None:
+def test_a_spot_no_attack_fires_at_is_no_candidate() -> None:
     flat = STRETCHES[0]
 
-    assert best_spot((flat,), [box(600.0)], (attack(2),), here=None, scale=ONE) is None
+    assert candidates((flat,), [box(600.0)], (attack(2),), scale=ONE) == []
 
 
-def test_of_two_spots_where_the_same_attack_fires_the_one_reaching_more_wins() -> None:
+def test_a_candidate_counts_what_its_attack_reaches_from_there() -> None:
     flat = STRETCHES[0]
     # Power Strike only: 2 mobs reached at 300, 1 at 600.
     mobs = [box(300.0), box(330.0), box(600.0)]
 
-    found = best_spot((flat,), mobs, (POWER_STRIKE_1,), here=(620.0, 0.0), scale=ONE)
+    found = candidates((flat,), mobs, (POWER_STRIKE_1,), scale=ONE)
 
-    assert found is not None
-    assert found[1] == 2
+    assert max(count for _, _, count in found) == 2
+    assert {count for spot, _, count in found if spot[0] > 500} == {1}

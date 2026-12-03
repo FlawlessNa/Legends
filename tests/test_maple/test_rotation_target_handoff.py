@@ -60,8 +60,9 @@ def test_owner_installs_its_own_smart_rotation_target(
     owner: DestinationProvider,
 ) -> None:
     update_function = _update_function(owner.data)
-    assert update_function.__self__ is owner.source
-    assert update_function.__func__ is SmartSource.next
+    assert update_function.__self__ is owner
+    assert update_function.__func__ is DestinationProvider._serve  # pyright: ignore[reportPrivateUsage]
+    assert type(owner.source) is SmartSource
 
 
 # --- the same handoff, through a Claim ------------------------------------------

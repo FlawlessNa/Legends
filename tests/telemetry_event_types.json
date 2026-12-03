@@ -66,6 +66,7 @@
     "RECOVERY_STUCK_DETECTED": "recovery.stuck_detected",
     "ROTATION_AREA_SET": "rotation.area_set",
     "ROTATION_DESTINATION_PICKED": "rotation.destination_picked",
+    "DESTINATION_TARGET": "destination.target",
     "STATE_SNAPSHOT": "state.snapshot"
   }
 }
