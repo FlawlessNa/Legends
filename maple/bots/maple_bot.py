@@ -177,7 +177,7 @@ class MapleBot(Bot, ABC):
             (`check_detection`).
         """
         world_map = WorldMap.load(map_id)
-        mobs = map_mobs(world_map.mobs)
+        mobs = map_mobs(world_map.mobs, world_map.mob_bodies)
         label = f"map {map_id}" + (f" ({world_map.name})" if world_map.name else "")
         check_detection(mobs, self.models_path, label)
         if not mobs:
@@ -269,6 +269,11 @@ class MapleBot(Bot, ABC):
                 for mob in self.mobs
                 if mob.detection_class is not None
             ],
+            bodies={
+                mob.detection_class: mob.body
+                for mob in self.mobs
+                if mob.detection_class is not None and mob.body is not None
+            },
         )
         # The bot's one capture: the readers take the `Frame`, mob and
         # character detection its pixels.

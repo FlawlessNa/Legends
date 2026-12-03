@@ -27,6 +27,7 @@ from .hunting_area import (
     UnknownHuntingArea,
     cells,
 )
+from .mob_body import MobBody
 from .platforms import Platform, chain_platforms, is_wall
 from .static_render import MAP_RENDERS, StaticRender, draw_static
 from .world_map import SURFACE_TOLERANCE, MinimapTransform, WorldMap
@@ -39,6 +40,7 @@ __all__ = [
     "FrontArt",
     "HuntingArea",
     "MinimapTransform",
+    "MobBody",
     "Platform",
     "StaticRender",
     "Stretch",

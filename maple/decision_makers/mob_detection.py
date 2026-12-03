@@ -11,7 +11,9 @@ from typing import Any
 import numpy as np
 
 from botting.models_abstractions import BaseMob
+from maple.model.world import MobBody
 from maple.screen.position import Camera
+from maple.screen.position.camera import play_area_size
 
 
 def mob_count_in_img(
@@ -44,9 +46,26 @@ def get_mobs_positions_in_img(
     skill range.
     :param mobs: The mobs to look for.
     :param handle: The client the image is of.
-    :return: List of mob positions found in the image.
+    :return: List of mob positions found in the image: each a mob's body
+        (`MobBody`) standing on its detection's feet when its body is known and
+        the image is a whole client frame of a known play area; its detection
+        box otherwise (#690).
     """
-    return [pos for mob in mobs for pos in mob.get_onscreen_mobs(img, handle, **kwargs)]
+    play_area = play_area_size((img.shape[1], img.shape[0]))
+    scale = (
+        None
+        if play_area is None
+        else (img.shape[1] / play_area[0], img.shape[0] / play_area[1])
+    )
+    found: list[Sequence[int]] = []
+    for mob in mobs:
+        body: MobBody | None = getattr(mob, "body", None)
+        for box in mob.get_onscreen_mobs(img, handle, **kwargs):
+            if body is None or scale is None:
+                found.append(box)
+            else:
+                found.append(tuple(round(v) for v in body.at(box, scale)))
+    return found
 
 
 def mobs_in_virtual_px(
