@@ -28,15 +28,15 @@ fires is kept, and the character stands there, looking at most every
 `NEAR` of a settled player) is replaced at once.
 
 **Standing is no walk** (#689). While the character stands within `ARRIVAL`
-of its destination, `DESTINATION` is where it stands (where that is allowed),
-so no Path walks it the last few px: each such walk overshot, and the next walked back, so it
+of its destination, `DESTINATION` is where it stands (unless that is near a
+settled player), so no Path walks it the last few px: each such walk overshot, and the next walked back, so it
 tapped left and right for as long as it stood. Looking around breaks a tie
 away from the cell the character is in: in an area small enough to be all on
 screen every cell ties, and the nearest was always its own.
 
 **Crowded out.** Once someone has settled and no cell is free of them
-(`free_share` 0), the destination is the character's last sure position, the one
-destination that need not be on a stretch.
+(`free_share` 0), the destination is the character's last sure position. It and
+where the character stands are the destinations that need not be on a stretch.
 
 It decides where to go, never how: Paths are planned to it as to any
 destination, on the whole map. Nothing here pauses, delays or cancels a cast.
@@ -289,15 +289,15 @@ class HuntingAreaSource:
             self._arrived = True
             self.provider.target_reached(here, destination)
         elif now - self._looked_at < self.LOOK_EVERY:
-            return self._stand(here, destination, stretches, others)
+            return self._stand(here, destination, others)
         look = self._look(now, others)
         if look.sighted and fires(
             destination, look.mobs, self._attacks(), scale=look.scale
         ):
-            return self._stand(here, destination, stretches, others)
+            return self._stand(here, destination, others)
         picked = self._pick(here, now, stretches, others, look)
         if picked == destination:
-            return self._stand(here, destination, stretches, others)
+            return self._stand(here, destination, others)
         return picked
 
     def abandon(self) -> Point:
@@ -451,18 +451,15 @@ class HuntingAreaSource:
         )
         return cell.middle
 
-    def _stand(
-        self,
-        here: Point,
-        destination: Point,
-        stretches: Sequence[Stretch],
-        others: Sequence[Point],
-    ) -> Point:
+    def _stand(self, here: Point, destination: Point, others: Sequence[Point]) -> Point:
         """
         Where the character stands at `destination`: where it is, so no walk
-        is planned, when that is allowed; else the destination itself.
+        is planned; the destination itself when that is within `NEAR` of a
+        settled player. Where it is need not be on a stretch: a read is a px
+        or two off its platform, more than `ON_STRETCH`, which the first live
+        run's never were within (#689).
         """
-        return here if self._allowed(here, stretches, others) else destination
+        return destination if near(here, others) else here
 
     def _allowed(
         self, destination: Point, stretches: Sequence[Stretch], others: Sequence[Point]
