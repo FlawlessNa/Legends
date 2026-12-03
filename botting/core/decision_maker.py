@@ -364,7 +364,7 @@ class DecisionMaker(ABC):
         Stamps the current correlation_id onto the request, then sends it.
 
         Stamping happens here rather than at ActionRequest construction because some
-        requests are built once and re-sent many times (Rotation's failsafe responses,
+        requests are built once and re-sent many times (Movement recovery's reactions,
         ActionWithValidation's retry loop); those must carry the id of the _decide()
         call that sent them, not of whenever they happened to be built.
         :param request: The ActionRequest to send to the Main Process.

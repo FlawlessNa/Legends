@@ -91,7 +91,8 @@ generic; the Observation and `perceive` are `maple`'s
 The hot loop, in order. Steps 1–2 run in an Engine, 3–8 in Main Process.
 
 1. `DecisionMaker._decide()` runs one cycle, in a decision loop the Bot's
-   Supervisor runs. The base class mints a fresh Correlation ID per cycle;
+   Supervisor runs, after `pace()` (the Pilot's waits for the next
+   Observation). The base class mints a fresh Correlation ID per cycle;
    subclasses never assign it.
 2. `DecisionMaker.send(request)` stamps that id onto the `ActionRequest` and
    writes it to the pipe. Stamping happens at send, not at construction,
@@ -138,6 +139,18 @@ amendment) instead of a compiled script.
   Discord `PAUSE` end the client's holds first (`end_holds`).
 - On every reconcile it calls its request's `result_callbacks` with a
   `HoldReport`: the direction keys held since the last one, and for how long.
+
+**Who moves.** The Pilot (`maple/decision_makers/pilot.py`) is the one
+DecisionMaker that moves the character, with one decision per Observation.
+A walk is a hold, `Pilot(<ign>) hold`, renewed by each decision with a lease
+of 3 times the p90 of the last 20 Observation gaps (0.3–1.5 s). An Atomic
+move is `compile_and_send` at its take-off, `Pilot(<ign>)` through its Turn
+Gate, and it cancels the Pilot's own hold first. It plans in a worker thread,
+never on the loop, and only for a Replan reason (`CONTEXT.md`). While the
+client state shows a higher priority than its own, it sends nothing, so a
+rival's Action is never superseded by its hold; whatever cancels the Pilot
+names both its Actions (`action_names`). `TrialRunner` and the movement
+playground still send whole Movement Plans as scripts.
 
 **The client state** is the way back, Main → Engine
 (`botting/core/client_state.py`): per client, a `metadata` entry

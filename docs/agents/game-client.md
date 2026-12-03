@@ -223,8 +223,9 @@ you do to it. The maintainer starts it.
 
 1. **State the expectation in the PR, before the run.** Say what the bot should
    do and how you will count it, with numbers where you can: "on `Victoria Road: Ellinia`,
-   `Rotation` should plan and reach about 10 targets in 3 minutes, and nearly
-   every `action.finished` should be `completed`." Write it first, so the run
+   the `Pilot` should reach about 10 targets in 3 minutes, with one
+   `pilot.replanned` per target or landing and no `off_path` replan on a flat
+   walk." Write it first, so the run
    can prove you wrong.
 2. **Write a throwaway Bot in `scratch/`** (gitignored). It subclasses
    `MapleBot` and lists only the DecisionMakers under test, so nothing else
@@ -325,15 +326,16 @@ Type as part of the change, and say so in the PR. The rules are in
 with `self.emit(CONSTANT, payload)` from the DecisionMaker. Do not read the
 text log for the same purpose: it is narrative, not a contract.
 
-### Example: a Rotation change
+### Example: a Pilot change
 
-You changed how `Rotation` picks its next target. In the PR, before the run:
+You changed how the `Pilot` follows its Path. In the PR, before the run:
 
-> Expect on `Victoria Road: Ellinia`, in 3 minutes: about 10 `movement.plan_started`,
-> nearly all Rotation `action.finished` as `completed`, and a
-> `movement.target_reached` within 3 units of each Plan's target.
+> Expect on `Victoria Road: Ellinia`, in 3 minutes: about 10 `pilot.replanned`
+> with reason `target`, one `move_ended` per jump or drop, and no `off_path`;
+> nearly all `Pilot(<ign>)` `action.finished` (the Atomic moves) as
+> `completed`; and a `movement.target_reached` within 3 units of each target.
 
-`scratch/rotation_test.py`:
+`scratch/pilot_test.py`:
 
 ```python
 import maple.decision_makers as decision_makers
@@ -341,17 +343,17 @@ from maple.bots.maple_bot import MapleBot
 from maple.decision_makers.state_snapshot import StateSnapshot
 
 
-class RotationTestBot(MapleBot):
+class PilotTestBot(MapleBot):
     def _decision_makers(self):
-        return [decision_makers.Rotation, StateSnapshot]
+        return [decision_makers.Pilot, StateSnapshot]
 ```
 
-and `bot: scratch.rotation_test:RotationTestBot` in a profile. You ask the
+and `bot: scratch.pilot_test:PilotTestBot` in a profile. You ask the
 maintainer to run it with `--test` for three minutes. Then:
 
 ```
 python -m botting.session summary
-python -m botting.session events --type "movement.*" --limit 40
+python -m botting.session events --type "pilot.*" --limit 40
 python -m botting.session events --type action.finished --where outcome=cancelled
 python -m botting.session around --at +02:11
 python -m botting.session stop --reason "3 minutes done"
@@ -360,10 +362,11 @@ python -m botting.session frame --at +02:11 --box 0,0,400,300
 
 The verdict, in the PR (numbers invented for the example):
 
-> Session `logs/2026-11-08_14-02-11/`, `--test`, 3:04. 14 `plan_started`; 14
-> `action.finished` for Rotation (13 completed, 1 cancelled at +02:11); 13
-> `target_reached`, all within 2.1 units, each paired with its Plan by target
-> and order. The cancelled Plan (target 41,12) has no `target_reached` before
-> the next Plan starts, and the frame shows the character mid-jump with the minimap
-> read correctly, so the cancel looks like a rival Action, not a misread. Not
+> Session `logs/2026-11-08_14-02-11/`, `--test`, 3:04. 14 `pilot.replanned`
+> for `target`, 9 for `move_ended`, none `off_path`; 9 `action.finished` for
+> `Pilot(<ign>)` (8 completed, 1 cancelled at +02:11); 13 `target_reached`,
+> all within 2.1 units, each paired with its replan by target and order. The
+> cancelled jump (target 41,12) has no `target_reached` before the next
+> replan, and the frame shows the character mid-jump with the minimap read
+> correctly, so the cancel looks like a rival Action, not a misread. Not
 > verified: Sessions longer than 3 minutes, and other maps.

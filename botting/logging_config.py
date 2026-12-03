@@ -106,10 +106,10 @@ BUCKETS: Final[dict[str, str]] = {
     "botting.maple.bots": "decisions",
     "botting.maple.decision_makers": "decisions",
     "botting.maple.model.mechanics": "movement",
-    "botting.maple.decision_makers.rotation": "movement",
+    "botting.maple.decision_makers.pilot": "movement",
     # The minimap and the position read on it.
     "botting.maple.decision_makers.providers.minimap": "movement",
-    # The rotation's destination.
+    # Where the Pilot heads.
     "botting.maple.decision_makers.providers.destination": "movement",
     # Movement compilation, sitting under `maple.actions` rather than
     # `model.mechanics`. Its siblings there (menus, writing, skills) are not

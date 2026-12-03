@@ -8,13 +8,16 @@ and is checked offline. What lives here is the plumbing the driver refuses to kn
 about: reading the position, computing the Path, shipping the Movement Plan, and
 writing the record.
 
-**It ships through the production path.** The Movement Plan goes out as an
-`ActionRequest` carrying `controller.compile_and_send`, exactly as `Rotation` does,
-so a Trial measures dispatch-time compilation, the Held-Keys Ledger and the focus
-lock (ADR 0002) rather than a copy of them. A bespoke send loop here would produce
-numbers that describe a system nobody runs.
+**The Trials still walk with scripts.** The Movement Plan goes out as an
+`ActionRequest` carrying `controller.compile_and_send`, walks included, as the
+retired `Rotation` sent it. The `Pilot` holds its walks as Desired Keys and sends
+only its Atomic moves this way (#709), so a Trial measures dispatch-time
+compilation, the Held-Keys Ledger and the focus lock (ADR 0002) as the Pilot's
+Atomic moves use them, and the physics a walk is compiled from, but not the
+Pilot's held walks. A bespoke send loop here would produce numbers that describe a
+system nobody runs.
 
-The one-Action-at-a-time lock is `Rotation`'s, for `Rotation`'s reason: a decision
+The one-Action-at-a-time lock is the Pilot's Turn Gate, for its reason: a decision
 cycle is a *dispatched* cycle, and a runner that decided ten times while one Action
 was in flight would record ten cycles that changed nothing.
 
@@ -112,7 +115,7 @@ class TrialRunner(DecisionMaker):
     Walks a `TrialSchedule` through the production decide -> compile -> send path.
 
     One of these is the whole calibration bot (`maple.bots.CalibrationBot`). It is
-    deliberately not a `Rotation` subclass: a rotation picks its own next target and
+    deliberately not a `Pilot` subclass: the Pilot follows its own next target and
     never stops, and both of those are exactly what a Trial must not do. So it
     claims `DESTINATION` for its whole run, with the driver's target.
     """
@@ -138,7 +141,8 @@ class TrialRunner(DecisionMaker):
     pauses = ("maple.decision_makers.trial_runner.TrialRunner",)
 
     #: The default decision-loop interval, and the `decision_interval` Knob's default.
-    #: Matches `Rotation`, so an unswept batch measures what production does.
+    #: Matches the retired `Rotation`'s, so an unswept batch measures what the
+    #: Trials always have; the Pilot decides once per Observation instead.
     _throttle = 0.1
 
     #: The default Action duration cap, and the `action_duration` Knob's default.
@@ -296,7 +300,8 @@ class TrialRunner(DecisionMaker):
                 self.lock.release()
 
     def _request(self) -> ActionRequest:
-        """The same Action `Rotation` sends: a Movement Plan, compiled at dispatch."""
+        """The Action the Pilot sends for an Atomic move, here for the whole Plan: a
+        Movement Plan, compiled at dispatch."""
         return ActionRequest(
             f"{self}",
             controller.compile_and_send,

@@ -152,7 +152,25 @@ _Avoid_: Snapshot - the codebase already uses "snapshot" for a copy of bot data 
 **Turn Gate**:
 One decision at a time on the client, for one DecisionMaker (`TurnGate`): a decision enters it before it sends an Action, and the Action's callback leaves it from Main Process once the Action is done.
 It wraps a Manager Lock, because that release runs in another process.
+The Pilot's Atomic moves take it; its hold does not, since a newer request supersedes the hold rather than waiting on it.
 _Avoid_: Lock - the lock is what it is built on; Delivery Gate - movement recovery's precondition, unrelated.
+
+**Pilot**:
+The one DecisionMaker that moves the character (`maple/decision_makers/pilot.py`): it makes one decision per Observation, from the Target its Destination source decides.
+A held client gets nothing; an Atomic move in flight is waited on; at the spot, no key is wanted; otherwise it follows the last plan, and plans again, in a worker thread, only for a Replan reason.
+A walk is sent as Desired Keys (`Pilot(<ign>) hold`), renewed by every decision under a lease; an Atomic move is sent as an Input Sequence (`Pilot(<ign>)`).
+It feeds Movement recovery once per Observation, and the Reaction Ladder's rungs reach it.
+_Avoid_: Rotation - the DecisionMaker it replaced, which sent each Path as one script and re-planned on every cycle; the profile's `rotation` names a Destination source.
+
+**Atomic move**:
+A move the Pilot cannot steer once it has started (a jump, drop, fall, climb, teleport or portal), sent at its take-off as one Input Sequence compiled at dispatch and never cut by the Pilot.
+A walk is not one: it is Desired Keys, renewed each Observation.
+_Avoid_: Script, macro - an Input Sequence is what carries it.
+
+**Replan reason**:
+Why the Pilot planned a new Path: `target` (its Destination source decided another Target), `off_path` (more than 32 px off the walk it is on, or on another Platform), `move_ended` (an Atomic move's Action is done), `resumed` (its client was held, or it was paused), or `recovery` (a Reflex or Abandon rung).
+Recorded in `pilot.replanned`; nothing else re-plans, so a re-scored Target that is the same one is no replan.
+_Avoid_: Refresh - `PATH` no longer refreshes on a threshold.
 
 ## Movement compilation
 
@@ -270,7 +288,8 @@ _Avoid_: Chaining, follow-on.
 The handoff where a higher-priority Action cancelled an Input Sequence or a
 hold mid-flight, ending its Delivered Prefix at an arbitrary Step; every
 direction key is then released (D2). Usually from a different DecisionMaker,
-though not always: a DecisionMaker's own cast cutting its own hold is one.
+though not always: the Pilot's own Atomic move or cast cutting its own hold is
+one.
 A route cycle never preempts itself with another walk: a newer walk supersedes
 the hold instead.
 _Avoid_: Interrupt, cancellation — "cancellation" is the mechanism, Preemption
@@ -395,7 +414,7 @@ does not stop the bot mid-route.
 ## Movement recovery
 
 **Stuck**:
-The umbrella for the live symptoms of a rotation loop that has stopped
+The umbrella for the live symptoms of a Pilot that has stopped
 converging on its target — the failure family re-planning cannot fix, detected
 symptom by symptom rather than diagnosed by cause. The symptoms are Stall,
 Stagnation, Plan Churn, Target Timeout, and Starvation; each has its own
@@ -404,12 +423,14 @@ _Avoid_: Failsafe — that names the retired catch-all sentinel mechanism this
 vocabulary replaces.
 
 **Delivery Gate**:
-The precondition behind which every Stuck detector accumulates: the rotation was
+The precondition behind which every Stuck detector accumulates: the Pilot was
 in control of the character during the window being judged. Time spent casting,
-preempted, or waiting on arbitration counts toward no Stuck threshold — a
+preempted, held, or waiting on arbitration counts toward no Stuck threshold — a
 character that is not trying to move cannot be stuck. Control is read off
-delivery — movement Steps actually sent to the game — with one exception: a
-rotation that could produce no Movement Plan at all delivers nothing and is
+delivery — a hold's reports with a key held, and an Atomic move's Steps
+actually sent to the game — with two exceptions: standing at the Target is
+handed over, never judged; and a Pilot that could produce no Movement Plan at
+all delivers nothing and is
 nonetheless entirely on its own time, so the gate opens for it. That is the case
 Starvation does not cover and the retired sentinels did.
 _Avoid_: Attempt gate — an Attempt is the analyzer's offline unit, and this
@@ -433,7 +454,8 @@ reading this term exists to rule out.
 
 **Plan Churn**:
 The Stuck symptom where the same quantized start and Movement Plan keep being
-re-derived for one target without the remaining Path shrinking — the live
+re-planned for one target (the ring holds the last 12 replans, never the
+decisions that followed a plan) without the remaining Path shrinking — the live
 signature of oscillation and of feasibility errors that re-planning amplifies
 instead of fixing.
 _Avoid_: Oscillation — that is the Trial record's offline defect counter; Plan
@@ -447,15 +469,15 @@ _Avoid_: Unreachable — reachability is the Foothold graph's property; this is
 a live budget expiring.
 
 **Starvation**:
-The Stuck symptom where the rotation keeps producing movements but no movement
-Step is delivered at all over the window — the loop starved by arbitration, not
+The Stuck symptom where the Pilot keeps asking for movement but no hold key or
+movement Step is delivered at all over the window — the loop starved by arbitration, not
 blocked by terrain. Observed and reported only; it triggers no in-game
 reaction, because nothing about the map is wrong.
 _Avoid_: Deadlock, lock contention — those are causes; Starvation names the
 observable symptom whatever the cause.
 
 **Unsure position**:
-A rotation loop that has held for a whole window because it can't place the
+A Pilot that has held for a whole window because it can't place the
 character: its position read `UNSURE` (the minimap gives no position) or not
 read at all. Not a Stuck symptom: holding is the loop doing its job, and every
 Stuck clock is frozen while it holds. Reported once per episode, with an alert, and never
@@ -581,9 +603,9 @@ character goes, named by the profile's `rotation` (`random`, `smart`,
 it decides a Target, and a different one on Movement recovery's Abandon; it
 says which points are inside its fence. A new rotation (a higher-level
 character, other skills) is a new source with its own settings, never a new
-DecisionMaker. Every source is travelled by the same `Rotation`: rotations
+DecisionMaker. Every source is travelled by the same Pilot: rotations
 differ in where to go, never in how. It captures and detects nothing.
-_Avoid_: Rotation, rotation mode — `Rotation` is the one DecisionMaker that
+_Avoid_: Rotation, rotation mode — the Pilot is the one DecisionMaker that
 moves the character to a source's Targets.
 
 **Target**:

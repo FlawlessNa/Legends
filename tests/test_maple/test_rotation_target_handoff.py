@@ -5,7 +5,7 @@ A DecisionMaker (a since-removed party rebuff was one) temporarily pins the
 rotation's target to a fixed point, then hands rotation back to whoever owns
 it. It used to hand it back by re-running `_create_rotation_attributes` from its
 *own* instance, which rebound the update function to a DecisionMaker that
-cannot read mobs off the screen - permanently crashing Rotation on the next
+cannot read mobs off the screen - permanently crashing the old Rotation on the next
 update.
 
 The owner is `DestinationProvider` now (#441), which serves the target as

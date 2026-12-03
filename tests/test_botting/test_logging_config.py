@@ -40,7 +40,7 @@ from botting.logging_config import (
 from botting.telemetry import emit_event
 from botting.utilities import setup_child_proc_logging
 
-MOVEMENT_LOGGER = f"{PARENT_LOG}.maple.decision_makers.rotation"
+MOVEMENT_LOGGER = f"{PARENT_LOG}.maple.decision_makers.pilot"
 DECISIONS_LOGGER = f"{PARENT_LOG}.core.engine"
 
 
@@ -92,7 +92,7 @@ def read(session_dir: Path, name: str) -> list[str]:
         (f"{PARENT_LOG}.maple.decision_makers.rebuffs", "decisions"),
         # Three decision_makers submodules escape their parent's bucket - the
         # reason routing is longest-prefix rather than first-match.
-        (f"{PARENT_LOG}.maple.decision_makers.rotation", "movement"),
+        (f"{PARENT_LOG}.maple.decision_makers.pilot", "movement"),
         (f"{PARENT_LOG}.maple.decision_makers.providers.minimap", "movement"),
         (f"{PARENT_LOG}.maple.decision_makers.providers.destination", "movement"),
         (f"{PARENT_LOG}.maple.model.mechanics.movement_mechanics_v2", "movement"),

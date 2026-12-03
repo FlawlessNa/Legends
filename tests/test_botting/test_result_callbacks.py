@@ -156,7 +156,7 @@ def test_ordinary_callbacks_still_fire_and_take_no_argument(
     manager: AsyncTaskManager,
 ) -> None:
     """
-    `callbacks` is the pre-existing list - `Rotation` releases its lock through
+    `callbacks` is the pre-existing list - the Pilot leaves its gate through
     it - and it fires on the blocked path too. The two lists are separate for
     that reason, and this is what breaks if they are ever merged.
     """

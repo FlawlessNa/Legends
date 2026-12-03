@@ -340,7 +340,7 @@ def test_the_precision_threshold_knob_changes_which_landings_are_narrow() -> Non
 
 def test_the_default_threshold_is_what_production_gets() -> None:
     """
-    An unswept run must compile the same plans as `Rotation` does. A handler built
+    An unswept run must compile the same plans as production does. A handler built
     without the Knob is the production one.
     """
     default = MovementHandler(

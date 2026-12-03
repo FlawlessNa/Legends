@@ -82,7 +82,7 @@ def test_leave_frees_the_gate_from_the_engine() -> None:
 
 
 def test_leave_now_frees_the_gate_without_yielding_to_the_event_loop() -> None:
-    """Rotation's release: done before the decision gives the loop away."""
+    """The Pilot's release: done before the decision gives the loop away."""
     lock = _Lock()
     gate = TurnGate(lock)
     assert gate.try_enter()
