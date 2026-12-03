@@ -2,7 +2,8 @@
 Destination sources (#577): each rotation is a source registered by name in
 `maple/decision_makers/providers/destination.py`, and `DestinationProvider`
 serves the one the profile's rotation names. The Provider's `needs` is every
-registered source's.
+registered source's. A source decides a `Target` from an Observation (#708),
+and a Claim on `DESTINATION` makes the Target its point, `claimed`.
 
 Faked at the BotData level: no game client is involved. The Provider is built
 as assembly builds it (`serving.destination`).
@@ -16,13 +17,16 @@ import pytest
 from botting.core import Key, StartupRefused
 from botting.screen import Reading
 from maple.decision_makers import rotation_setting
+from maple.decision_makers.perception import Observation
 from maple.decision_makers.providers import (
     AREA_PRESENCE,
     AREA_STRETCHES,
     ATTACKS,
     DESTINATION,
     MAP_ID,
+    OBSERVATION,
     DestinationProvider,
+    Target,
     wander,
 )
 from maple.decision_makers.providers import destination as destination_module
@@ -39,6 +43,7 @@ from maple.decision_makers.rotation_setting import ROTATIONS
 from maple.model.navigation import Point
 from maple.model.world import WorldMap
 from maple.screen.position import PositionSource, VirtualPosition
+from maple.telemetry_events import DESTINATION_TARGET
 from tests.test_maple.movement_lab.fixture_maps import walk_corridor
 from tests.test_maple.serving import attack, destination
 
@@ -62,13 +67,16 @@ class _Spot:
         self.provider = provider
         self.abandoned = 0
 
-    def next(self) -> Point:
+    def target(self, observation: Observation) -> Target:
         self.provider.read(MAP_ID)  # refused unless the Provider needs it
-        return SPOT
+        return Target(SPOT, "mobs", score=2.0)
 
-    def abandon(self) -> Point:
+    def abandon(self, observation: Observation) -> Target:
         self.abandoned += 1
-        return ELSEWHERE
+        return Target(ELSEWHERE, "abandon")
+
+    def allows(self, point: Point) -> bool:
+        return True
 
 
 @pytest.fixture
@@ -98,7 +106,7 @@ def test_random_smart_and_hunting_area_are_registered_sources() -> None:
 
 def test_the_providers_needs_are_every_registered_sources() -> None:
     sources = {key for source in SOURCES.values() for key in source.needs}
-    own = {WORLD_MAP, POSITION, *AreaWanderSource.needs}
+    own = {OBSERVATION, WORLD_MAP, POSITION, *AreaWanderSource.needs}
 
     assert set(DestinationProvider.needs) == sources | own
     assert {AREA_STRETCHES, AREA_PRESENCE, ATTACKS} <= set(DestinationProvider.needs)
@@ -216,3 +224,104 @@ def test_a_wander_claim_serves_the_random_source_whatever_the_rotation(
     assert isinstance(provider.wanderer, RandomSource)
     assert provider.data.read(DESTINATION) != SPOT
     assert WORLD.platform_at(provider.data.read(DESTINATION)) is not None
+
+
+def test_a_claim_on_the_destination_makes_the_target_its_point_claimed(
+    spot: Callable[[], None],
+) -> None:
+    spot()
+    provider = destination(WORLD, _here, rotation="spot")
+    assert provider.target() == Target(SPOT, "mobs", score=2.0)
+
+    claim = provider.data.claim(
+        DESTINATION, lambda _: (300.0, 0.0), holder="Claimant(T)", reason="test"
+    )
+    assert provider.target() == Target((300.0, 0.0), "claimed")
+
+    provider.data.release(claim)
+    assert provider.target() == Target(SPOT, "mobs", score=2.0)
+
+
+def test_a_wander_claims_target_is_claimed_with_no_mobs(
+    spot: Callable[[], None],
+) -> None:
+    spot()
+    provider = destination(WORLD, _here, rotation="spot")
+    provider.data.claim(DESTINATION, wander, holder="X(T)", reason="test")
+
+    found = provider.target()
+
+    assert found.why == "claimed"
+    assert found.mobs == ()
+    assert found.point == provider.data.read(DESTINATION)
+
+
+@pytest.mark.parametrize("rotation", ["random", "smart"])
+def test_random_and_smart_allow_every_point(rotation: str) -> None:
+    provider = destination(WORLD, _here, rotation=rotation, attacks=(attack(2),))
+
+    assert provider.source.allows((-1e6, 1e6))
+    assert provider.source.allows((350.0, 0.0))
+
+
+def test_the_target_is_said_when_it_changes_and_not_when_it_is_kept(
+    spot: Callable[[], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    emitted: list[tuple[str, Any]] = []
+    monkeypatch.setattr(
+        DestinationProvider,
+        "emit",
+        lambda _, event_type, payload=None: emitted.append((event_type, payload)),
+    )
+    spot()
+    provider = destination(WORLD, _here, rotation="spot")
+
+    for _ in range(3):
+        provider.target()
+    provider.abandon()
+
+    said = [p for t, p in emitted if t == DESTINATION_TARGET]
+    assert said == [
+        {
+            "why": "mobs",
+            "x": 42.0,
+            "y": 0.0,
+            "mobs": [],
+            "facing": None,
+            "score": 2.0,
+            "frame_at": 0.0,
+        },
+        {
+            "why": "abandon",
+            "x": 600.0,
+            "y": -20.0,
+            "mobs": [],
+            "facing": None,
+            "score": None,
+            "frame_at": 0.0,
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("settings", "refused"),
+    [
+        ({"hunt_travel_offset": 0}, "hunt_travel_offset: 0` must be above 0"),
+        ({"hunt_travel_offset": "1s"}, "hunt_travel_offset: 1s` is not a number"),
+        ({"hunt_switch_margin": -0.1}, "hunt_switch_margin: -0.1` must be at least"),
+        ({"hunt_switch_margin": True}, "hunt_switch_margin: True` is not a number"),
+    ],
+)
+def test_the_policys_settings_refuse_the_start_out_of_bounds(
+    settings: dict[str, Any], refused: str
+) -> None:
+    with pytest.raises(StartupRefused, match=refused):
+        destination(WORLD, _here, **settings)
+
+
+def test_the_policys_settings_default_to_1_s_and_a_quarter() -> None:
+    provider = destination(WORLD, _here)
+    tuned = destination(WORLD, _here, hunt_travel_offset=2, hunt_switch_margin=0.5)
+
+    assert (provider.travel_offset, provider.switch_margin) == (1.0, 0.25)
+    assert (tuned.travel_offset, tuned.switch_margin) == (2.0, 0.5)

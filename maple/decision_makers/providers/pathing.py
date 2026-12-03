@@ -50,7 +50,7 @@ from maple.model.characters.maple_skills import MapleSkill
 from maple.model.mechanics import MovementHandler, compile_movements
 from maple.model.mechanics.movement_mechanics_v2 import _MovementComponent
 from maple.model.mechanics.physics import VRPhysics
-from maple.model.navigation import FootholdGraphs, Path
+from maple.model.navigation import FootholdGraph, FootholdGraphs, Path
 from maple.model.world import Platform, WorldMap
 from maple.screen.position import PositionSource, VirtualPosition
 
@@ -275,6 +275,15 @@ class PathingProvider(Provider):
         platforms = tuple(s for s in surfaces if isinstance(s, Platform))
         return platforms or None
 
+    def ready_graph(self) -> FootholdGraph | None:
+        """
+        The foothold graph of the current physics, for a travel time (#708);
+        `None` while it isn't known: no `MovementHandler` on this map, or the
+        graph still building. Never waited for, as `reachable_platforms`.
+        """
+        handler = self.read(MOVEMENT_HANDLER)
+        return None if handler is None else handler.ready_graph(self.physics())
+
     # --- the update functions ----------------------------------------------------
 
     def _new_handler(self) -> MovementHandler | None:
@@ -485,6 +494,17 @@ def reachable_platforms(data: BotData) -> tuple[Platform, ...] | None:
     if providers is None or not data.is_provided(MOVEMENT_HANDLER):
         return None
     return providers.get(PathingProvider).reachable_platforms()
+
+
+def ready_graph(data: BotData) -> FootholdGraph | None:
+    """
+    `PathingProvider.ready_graph`, once the Bot's is set up; `None` before, or
+    with no pathing. For `DestinationProvider`, as `reachable_platforms`.
+    """
+    providers = data.providers
+    if providers is None or not data.is_provided(MOVEMENT_HANDLER):
+        return None
+    return providers.get(PathingProvider).ready_graph()
 
 
 def pathing(data: BotData) -> PathingProvider:

@@ -1,54 +1,72 @@
 """
-The `hunting_area` destination source: every destination inside the Hunting
-Area (#571, spec section 7). Where an attack fires, else the part of the area
-seen least recently, and away from players who have settled.
+The `hunting_area` destination source, the targeting policy (#571 spec section
+7, #708): where the character's attacks reach the most mobs per second of
+travel, inside the Hunting Area; else the part of the area seen least
+recently; and away from players who have settled.
 
-**The mobs it counts** are the latest Observation's (#706), as boxes in
-virtual px placed through its Camera (a box, not its feet: a narrow
-band reach at chest height would count no mob on the character's own platform),
-whose feet stand inside the rectangle (`HUNTING_AREA`). A mob is reached from a
-spot as `MobsHitting` reaches it on screen (`placed_reach`): its box overlaps
-the reach by at least one client px on each axis, converted to virtual px with
+**The mobs it counts** are the Observation's (#706), as boxes in virtual px
+placed through its Camera (a box, not its feet: a narrow band reach at chest
+height would count no mob on the character's own platform), whose feet stand
+inside the rectangle (`HUNTING_AREA`). A mob is reached from a spot as
+`MobsHitting` reaches it on screen (`placed_reach`): its box overlaps the
+reach by at least one client px on each axis, converted to virtual px with
 that frame's scale (`Camera.scale`); nothing is cut at the chat. Once someone
 has settled (`AREA_PRESENCE`), a mob within `NEAR` of one of `others` is not
 counted.
 
-**What it picks**, each time it has to: for each stretch of `AREA_STRETCHES`
-and each counted mob, the spots on it nearest the mob itself and nearest where
-each attack of `ATTACKS`, facing either way, is centred on the mob (#701: a
-reach that starts 47 px in front of the feet never reaches a mob from right
-under it); of those where an attack fires, the one where the earliest attack
-does wins, then the one where that attack reaches the most mobs, then the
-nearest to the character.
+**The spots** are, for each stretch of `AREA_STRETCHES` and each counted mob,
+the spots on it nearest the mob itself and nearest where each attack of
+`ATTACKS`, facing either way, is centred on the mob (#701: a reach that starts
+47 px in front of the feet never reaches a mob from right under it), outside
+`NEAR` of a settled player. A spot is worth the mobs the earliest attack that
+fires there reaches (`fires`), so it carries over to other characters.
+
+**The score** (#708, the spec's D14) is `mobs reached / (travel seconds +
+hunt_travel_offset)`. The travel is the foothold graph's, from the character
+to every spot in one search (`FootholdGraph.travel_times`), through the
+Provider: a spot no Path reaches is not a candidate. The offset, 1 s by
+default, keeps the spot the character stands at finite, and sets how much a
+group outweighs a nearer lone mob: for one mob, the nearest by travel wins.
+
+**Re-scored on every Observation.** The spot it heads for is scored again
+with the others on each, and kept unless another beats it by
+`hunt_switch_margin` (0.25 by default: 25% more score), so that a mob moving
+a few px does not move the target and one walking away does. A spot where no
+attack fires any longer is dropped. On an Observation with no Camera nothing is
+scored, and the target is kept.
 
 **Looking around**, when no attack fires anywhere: the middle of the free cell
 seen least recently; on a tie, the one on the stretch the character was on
 least recently, then the one it was in least recently (never first), then the
-nearest. A cell is seen when its middle is inside the play area, in virtual
-px, on a refresh where the Camera is read. The character is on a cell when its
-position is within the cell's x and within `ARRIVAL` of its height, on a
-refresh where it is sure. In an area small enough to be all on screen, every
-cell is seen at once and ties: the tie-break takes it to another stretch at
-every pick while there is one, so it goes around every stretch, not along its
-own (#701).
+nearest. It is kept until the character is within `ARRIVAL` of it, or a mob is
+in sight. A cell is seen when its middle is inside the play area, in virtual
+px, on an Observation where the Camera is read. The character is on a cell when
+its position is within the cell's x and within `ARRIVAL` of its height, on a
+read where it is sure. In an area small enough to be all on screen, every cell
+is seen at once and ties: the tie-break takes it to another stretch at every
+pick while there is one, so it goes around every stretch, not along its own
+(#701).
 
-**When it picks.** It keeps its destination until the character is within
-`ARRIVAL` of it, then looks and picks again; a spot where any attack still
-fires is kept, and the character stands there, looking at most every
-`LOOK_EVERY`. A destination no longer allowed (off `AREA_STRETCHES`, or within
-`NEAR` of a settled player) is replaced at once.
+**Abandon**'s point is kept until the character arrives within `ARRIVAL` of
+it, whatever is in sight: it was given because the way to the last target
+failed.
 
-**Standing is no walk** (#689). While the character stands within `ARRIVAL`
-of its destination, `DESTINATION` is where it stands (unless that is near a
-settled player), so no Path walks it the last few px: each such walk overshot,
-and the next walked back, so it tapped left and right for as long as it stood.
+**Standing is no walk** (#689). While the character is within `ARRIVAL` of its
+Target, `DESTINATION` is where it stands (`Target.stand`; the Target itself
+when that is near a settled player), so no Path walks it the last few px:
+each such walk overshot, and the next walked back, so it tapped left and right
+for as long as it stood.
 
-**Crowded out.** Once someone has settled and no cell is free of them
-(`free_share` 0), the destination is the character's last sure position. It and
-where the character stands are the destinations that need not be on a stretch.
+**The fence** (`allows`) is the stretches of `AREA_STRETCHES`, outside `NEAR`
+of a settled player: a Target outside it is replaced at once. **Crowded out.**
+Once someone has settled and no cell is free of them (`free_share` 0), the
+Target is the character's last sure position. It and where the character
+stands are the points served that need not be inside the fence.
 
 It decides where to go, never how: Paths are planned to it as to any
-destination, on the whole map. Nothing here pauses, delays or cancels a cast.
+destination, on the whole map. It reads the Observation it is given, the map
+and the area's keys: it captures and detects nothing. Nothing here pauses,
+delays or cancels a cast.
 
 `AreaWanderSource` is the mob-spawn failsafe's wandering inside the area:
 random points on `AREA_STRETCHES`.
@@ -60,8 +78,8 @@ import logging
 import math
 import random
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 from botting import PARENT_LOG
 from botting.core import Key, StartupRefused
@@ -77,8 +95,7 @@ from maple.decision_makers.providers.hunting_area import (
 )
 from maple.decision_makers.providers.map import WORLD_MAP
 from maple.decision_makers.providers.minimap import POSITION
-from maple.decision_makers.providers.perception import OBSERVATION
-from maple.model.characters.placed_reach import Placement, counted
+from maple.model.characters.placed_reach import Placement, Side, counted
 from maple.model.characters.reach import Reach
 from maple.model.world.hunting_area import (
     HuntingArea,
@@ -87,23 +104,16 @@ from maple.model.world.hunting_area import (
     on_stretches,
     random_point,
 )
-from maple.telemetry_events import (
-    ROTATION_DESTINATION_PICKED,
-    DestinationPickedPayload,
-)
+
+from .target import MobBox, Target
 
 if TYPE_CHECKING:
+    from maple.decision_makers.perception import Observation
     from maple.decision_makers.providers.destination import DestinationProvider
     from maple.model.navigation import Point
     from maple.screen.position import Camera
 
 logger = logging.getLogger(f"{PARENT_LOG}.{__name__}")
-
-#: Why a destination was picked, as `rotation.destination_picked` says.
-type Why = Literal["mobs", "look_around", "abandon", "crowded_out"]
-
-#: A mob's detection box in virtual px: left, top, right, bottom.
-type MobBox = tuple[float, float, float, float]
 
 #: How many random points `abandon` tries before it takes a free cell's middle.
 _TRIES: Final = 32
@@ -112,7 +122,7 @@ _TRIES: Final = 32
 @dataclass(frozen=True, slots=True)
 class Look:
     """
-    What one look at the frame found.
+    What one look at the Observation found.
 
     :ivar mobs: The mobs counted, as boxes in virtual px: feet inside the
         rectangle, and not within `NEAR` of a settled player.
@@ -127,7 +137,7 @@ class Look:
     scale: tuple[float, float] = (1.0, 1.0)
 
 
-#: A look on a frame whose Camera was not read.
+#: A look on an Observation whose Camera was not read.
 BLIND: Final = Look()
 
 
@@ -170,6 +180,22 @@ def fires(
     return None
 
 
+def aimed(
+    spot: Point, mobs: Sequence[MobBox], reach: Reach, *, scale: tuple[float, float]
+) -> tuple[Side | None, tuple[MobBox, ...]]:
+    """
+    Which way a cast of `reach` from `spot` faces to reach the most of `mobs`,
+    and those it reaches: None, for a two-sided reach, which faces nothing.
+    Of two sides reaching as many, left, as `counted` lists it first.
+
+    :param scale: As `reaches` takes it.
+    """
+    where = Placement.in_virtual_px(spot, scale)
+    by_side = counted(reach, mobs, where)
+    side = max(by_side, key=lambda s: len(by_side[s]))
+    return side, by_side[side]
+
+
 def spots(stretch: Stretch, mob: MobBox, attacks: Sequence[Attack]) -> list[Point]:
     """
     The spots on `stretch` a cast at `mob` is tried from: the one nearest the
@@ -192,56 +218,54 @@ def spots(stretch: Stretch, mob: MobBox, attacks: Sequence[Attack]) -> list[Poin
     return found
 
 
-def best_spot(
+def candidates(
     stretches: Sequence[Stretch],
     mobs: Sequence[MobBox],
     attacks: Sequence[Attack],
-    here: Point | None,
     others: Sequence[Point] = (),
     *,
     scale: tuple[float, float],
-) -> tuple[Point, int] | None:
+) -> list[tuple[Point, int, int]]:
     """
-    Of the `spots` on each stretch for each mob, outside `NEAR` of `others`,
-    where an attack fires: the one where the earliest attack does, then where
-    that attack reaches the most mobs, then the nearest to `here`. None when no
-    attack fires on any.
+    The `spots` on each stretch for each mob, outside `NEAR` of `others`, where
+    an attack fires, each once: the spot, the place in `attacks` of the earliest
+    attack that fires there, and how many mobs it reaches.
 
     :param scale: As `reaches` takes it.
-    :returns: The spot and how many mobs the attack that fires there reaches.
     """
-    best: tuple[Point, int] | None = None
-    best_rank: tuple[int, int, float] | None = None
+    found: list[tuple[Point, int, int]] = []
+    tried: set[Point] = set()
     for stretch in stretches:
         for mob in mobs:
             for spot in spots(stretch, mob, attacks):
-                if near(spot, others):
+                if spot in tried or near(spot, others):
                     continue
-                found = fires(spot, mobs, attacks, scale=scale)
-                if found is None:
-                    continue
-                index, count = found
-                distance = 0.0 if here is None else math.dist(spot, here)
-                rank = (-index, count, -distance)
-                if best_rank is None or rank > best_rank:
-                    best, best_rank = (spot, count), rank
-    return best
+                tried.add(spot)
+                fired = fires(spot, mobs, attacks, scale=scale)
+                if fired is not None:
+                    found.append((spot, *fired))
+    return found
+
+
+def score(mobs: int, travel: float, offset: float) -> float:
+    """A spot's worth: `mobs` reached per second of `travel` plus `offset`."""
+    return mobs / (travel + offset)
 
 
 class HuntingAreaSource:
     """
-    Destinations inside the Hunting Area: towards the mobs, else around the
-    area, and away from settled players. See the module's docstring.
+    The targeting policy inside the Hunting Area: towards the spot whose
+    attacks reach the most mobs per second of travel, else around the area,
+    and away from settled players. See the module's docstring.
 
     Refuses a profile with no `attacks`, as `smart` does: with none, no spot is
     worth going to.
     """
 
-    #: What it reads through the Provider: the latest Observation, with its
-    #: mobs and the Camera that placed them, the map, the position, the area
+    #: What it reads through the Provider: the map, the position, the area
     #: and where in it the character may go, who has settled, and the attacks.
+    #: The Observation is handed to it.
     needs: ClassVar[tuple[Key[Any], ...]] = (
-        OBSERVATION,
         WORLD_MAP,
         POSITION,
         HUNTING_AREA,
@@ -252,9 +276,6 @@ class HuntingAreaSource:
 
     #: Arrival, in virtual px: smart rotation's, 4 minimap px.
     ARRIVAL = 64.0
-    #: Seconds between two looks for mobs while the character stands at its
-    #: destination: smart rotation's time on target.
-    LOOK_EVERY = 0.75
 
     def __init__(self, provider: DestinationProvider) -> None:
         """
@@ -267,11 +288,9 @@ class HuntingAreaSource:
             )
         self.provider = provider
         self.rng = random.Random()
-        #: Where it heads, and whether arrival there was recorded.
-        self._destination: Point | None = None
+        #: The Target it heads for, and whether arrival there was recorded.
+        self._target: Target | None = None
         self._arrived = False
-        #: When it last looked for mobs.
-        self._looked_at = -math.inf
         #: Whether it is crowded out.
         self._crowded = False
         #: The character's last sure position.
@@ -285,50 +304,43 @@ class HuntingAreaSource:
 
     # --- DestinationSource -------------------------------------------------------
 
-    def next(self) -> Point:
+    def target(self, observation: Observation) -> Target:
         """
-        The current destination until the character arrives within `ARRIVAL`,
-        or it stops being allowed; then the next pick. See the module's
-        docstring.
+        The Target on `observation`: the best-scored spot, kept against another
+        unless that one beats it by the margin; else a look around. See the
+        module's docstring.
         """
         now = self.provider.data.clock()
         here = self._here()
-        self._mark_seen(self._camera(), now)
+        self._mark_seen(observation.camera, now)
         stretches = self._stretches()
         self._mark_been(here, stretches, now)
         presence = self._presence()
         others = presence.others if presence.settled else ()
         if self._crowded_out(presence, stretches, others):
             return self._crowd_out()
+        current = self._target
         if self._crowded:
             # Room again: pick at once.
             self._crowded = False
-            return self._pick(here, now, stretches, others)
-        destination = self._destination
-        if destination is None or not self._allowed(destination, stretches, others):
-            return self._pick(here, now, stretches, others)
-        if here is None or math.dist(here, destination) > self.ARRIVAL:
-            return destination
-        if not self._arrived:
-            self._arrived = True
-            self.provider.target_reached(here, destination)
-        elif now - self._looked_at < self.LOOK_EVERY:
-            return self._stand(here, destination, others)
-        look = self._look(now, others)
-        if look.sighted and fires(
-            destination, look.mobs, self._attacks(), scale=look.scale
-        ):
-            return self._stand(here, destination, others)
-        picked = self._pick(here, now, stretches, others, look)
-        if picked == destination:
-            return self._stand(here, destination, others)
-        return picked
+            current = None
+        if current is not None and not self._allowed(current.point, stretches, others):
+            current = None
+        arrived = False
+        if current is not None and here is not None:
+            arrived = math.dist(here, current.point) <= self.ARRIVAL
+            if arrived and not self._arrived:
+                self._arrived = True
+                self.provider.target_reached(here, current.point)
+        look = self._look(observation, others)
+        chosen = self._choose(current, arrived, here, stretches, others, look)
+        return self._head_for(chosen, here, others)
 
-    def abandon(self) -> Point:
+    def abandon(self, observation: Observation) -> Target:
         """
         Movement recovery's Abandon: a random point on `AREA_STRETCHES`, outside
-        `NEAR` of a settled player; the character's last sure position while
-        crowded out.
+        `NEAR` of a settled player, kept until the character arrives; the
+        character's last sure position while crowded out.
         """
         presence = self._presence()
         stretches = self._stretches()
@@ -346,7 +358,16 @@ class HuntingAreaSource:
         )
         if destination is None:
             destination = self.rng.choice(free).middle
-        return self._head_for(destination, "abandon", 0)
+        return self._head_for(Target(destination, "abandon"), None, others)
+
+    def allows(self, point: Point) -> bool:
+        """
+        The fence: whether `point` is on a stretch of `AREA_STRETCHES`, outside
+        `NEAR` of a settled player.
+        """
+        presence = self._presence()
+        others = presence.others if presence.settled else ()
+        return self._allowed(point, self._stretches(), others)
 
     # --- its reads ---------------------------------------------------------------
 
@@ -357,10 +378,6 @@ class HuntingAreaSource:
             return None
         self._last_sure = (reading.value.x, reading.value.y)
         return self._last_sure
-
-    def _camera(self) -> Camera | None:
-        """The Camera of the latest Observation; None when it matched none."""
-        return self.provider.read(OBSERVATION).camera
 
     def _presence(self) -> AreaPresence:
         return self.provider.read(AREA_PRESENCE) or NOBODY
@@ -389,17 +406,15 @@ class HuntingAreaSource:
 
     # --- looking -----------------------------------------------------------------
 
-    def _look(self, now: float, others: Sequence[Point]) -> Look:
+    def _look(self, observation: Observation, others: Sequence[Point]) -> Look:
         """
-        The mobs of the latest Observation (#706), placed through its Camera,
-        and mark the cells it shows seen. `BLIND` when the Camera is not read.
+        The mobs of `observation` (#706), placed through its Camera, whose feet
+        are inside the rectangle and not near `others`. `BLIND` when the
+        Camera is not read.
         """
-        self._looked_at = now
-        observation = self.provider.read(OBSERVATION)
         camera = observation.camera
         if camera is None or not observation.frame.ok:
             return BLIND
-        self._mark_seen(camera, now)
         area = self._area()
         mobs = tuple(
             mob.virtual
@@ -444,37 +459,100 @@ class HuntingAreaSource:
             self._been_on[on[1].middle] = now
             self._been_in[on[2].middle] = now
 
-    # --- picking -----------------------------------------------------------------
+    # --- choosing ----------------------------------------------------------------
 
-    def _pick(
+    def _choose(
         self,
+        current: Target | None,
+        arrived: bool,
         here: Point | None,
-        now: float,
         stretches: Sequence[Stretch],
         others: Sequence[Point],
-        look: Look | None = None,
-    ) -> Point:
-        """Look, unless just done, then head for the best spot or look around."""
-        if look is None:
-            look = self._look(now, others)
-        attacks = self._attacks()
-        if look.sighted:
-            best = best_spot(
-                stretches, look.mobs, attacks, here, others, scale=look.scale
-            )
-            if best is not None:
-                return self._head_for(best[0], "mobs", best[1])
-        middle = self._least_seen(here, stretches, others)
-        found = (
-            fires(middle, look.mobs, attacks, scale=look.scale)
-            if look.sighted
-            else None
-        )
-        return self._head_for(middle, "look_around", 0 if found is None else found[1])
+        look: Look,
+    ) -> Target:
+        """
+        The Target to head for: Abandon's until arrival; the best-scored spot,
+        unless `current`'s re-scored one is within the margin of it; with no
+        spot firing, the look around under way until arrival, else a new one.
+        Blind, `current` is kept, a look around's until arrival.
+        """
+        if current is not None and current.why == "abandon" and not arrived:
+            return current
+        if not look.sighted:
+            if current is not None and (current.why == "mobs" or not arrived):
+                return current
+            return self._look_around(here, stretches, others)
+        best, kept = self._scored(current, here, stretches, others, look)
+        if best is not None:
+            margin = self.provider.switch_margin
+            assert best.score is not None
+            if (
+                kept is not None
+                and kept.score is not None
+                and best.score <= kept.score * (1 + margin)
+            ):
+                return kept
+            return best
+        if current is not None and current.why == "look_around" and not arrived:
+            return current
+        return self._look_around(here, stretches, others)
 
-    def _least_seen(
+    def _scored(
+        self,
+        current: Target | None,
+        here: Point | None,
+        stretches: Sequence[Stretch],
+        others: Sequence[Point],
+        look: Look,
+    ) -> tuple[Target | None, Target | None]:
+        """
+        The best-scored spot where an attack fires, and `current`'s spot
+        scored again on `look`, when it is a `mobs` Target where an attack
+        still fires and a Path reaches; None for each that is not. On a tie,
+        the spot nearest the character in a straight line wins.
+        """
+        attacks = self._attacks()
+        found = candidates(stretches, look.mobs, attacks, others, scale=look.scale)
+        keep = None
+        if current is not None and current.why == "mobs":
+            fired = fires(current.point, look.mobs, attacks, scale=look.scale)
+            if fired is not None:
+                keep = (current.point, *fired)
+        tried = found + ([keep] if keep is not None else [])
+        if not tried:
+            return None, None
+        start = here or self._last_sure
+        travel = (
+            [0.0] * len(tried)
+            if start is None
+            else self.provider.travel_times(start, [spot for spot, _, _ in tried])
+        )
+        offset = self.provider.travel_offset
+        best: tuple[float, float, Point, int] | None = None
+        for (spot, index, count), seconds in zip(found, travel, strict=False):
+            if seconds is None:
+                continue
+            worth = score(count, seconds, offset)
+            distance = 0.0 if start is None else math.dist(spot, start)
+            if best is None or (worth, -distance) > (best[0], -best[1]):
+                best = (worth, distance, spot, index)
+        kept = None
+        if keep is not None and travel[-1] is not None:
+            kept = self._aim(keep[0], keep[1], score(keep[2], travel[-1], offset), look)
+        if best is None:
+            return None, kept
+        return self._aim(best[2], best[3], best[0], look), kept
+
+    def _aim(self, spot: Point, index: int, worth: float, look: Look) -> Target:
+        """The `mobs` Target at `spot`, aimed as the attack at `index` fires."""
+        facing, mobs = aimed(
+            spot, look.mobs, self._attacks()[index].reach, scale=look.scale
+        )
+        return Target(spot, "mobs", mobs, facing, worth)
+
+    def _look_around(
         self, here: Point | None, stretches: Sequence[Stretch], others: Sequence[Point]
-    ) -> Point:
+    ) -> Target:
         """
         The middle of the free cell seen least recently; on a tie, the one on
         the stretch the character was on least recently, then the one it was
@@ -505,17 +583,7 @@ class HuntingAreaSource:
                 0.0 if start is None else math.dist(c.middle, start),
             ),
         )
-        return cell.middle
-
-    def _stand(self, here: Point, destination: Point, others: Sequence[Point]) -> Point:
-        """
-        Where the character stands at `destination`: where it is, so no walk
-        is planned; the destination itself when that is within `NEAR` of a
-        settled player. Where it is need not be on a stretch: a read is a px
-        or two off its platform, more than `ON_STRETCH`, which the first live
-        run's never were within (#689).
-        """
-        return destination if near(here, others) else here
+        return Target(cell.middle, "look_around")
 
     def _allowed(
         self, destination: Point, stretches: Sequence[Stretch], others: Sequence[Point]
@@ -534,41 +602,42 @@ class HuntingAreaSource:
             presence.free_share == 0.0 or not free_cells(stretches, others)
         )
 
-    def _crowd_out(self) -> Point:
+    def _crowd_out(self) -> Target:
         """
-        Stay where the character last surely was, announced once on becoming
-        crowded out. Before any sure read, the destination it has.
+        Stay where the character last surely was, from becoming crowded out
+        on. Before any sure read, the destination it has.
         """
-        if not self._crowded:
+        if not self._crowded or self._target is None:
             self._crowded = True
-            stay = self._last_sure or self._destination or self._served()
-            self._head_for(stay, "crowded_out", 0, announce=True)
-        assert self._destination is not None
-        return self._destination
+            current = None if self._target is None else self._target.point
+            stay = self._last_sure or current or self._served()
+            return self._head_for(Target(stay, "crowded_out"), None, ())
+        return self._target
 
     def _head_for(
-        self, destination: Point, why: Why, mobs: int, *, announce: bool = False
-    ) -> Point:
+        self, target: Target, here: Point | None, others: Sequence[Point]
+    ) -> Target:
         """
-        Make `destination` the one it heads for, and say so when it is a new one
-        (`announce`: whether it is or not).
+        Make `target` the one it heads for; once the character is within
+        `ARRIVAL` of it, record arrival there once, and stand where it is
+        (`Target.stand`), unless that is within `NEAR` of `others`.
         """
-        if destination != self._destination or announce:
-            payload: DestinationPickedPayload = {
-                "x": float(destination[0]),
-                "y": float(destination[1]),
-                "why": why,
-                "mobs": int(mobs),
-            }
-            self.provider.emit(ROTATION_DESTINATION_PICKED, payload)
-            logger.debug(
-                "%s heads for %s: %s, %s mob(s).", self, destination, why, mobs
-            )
-        if destination != self._destination:
-            self._destination = destination
+        previous = self._target
+        if previous is None or target.point != previous.point:
             self._arrived = False
-            self.provider.store_platform(destination)
-        return destination
+            self.provider.store_platform(target.point)
+        stand = None
+        if here is not None and math.dist(here, target.point) <= self.ARRIVAL:
+            if not self._arrived:
+                self._arrived = True
+                self.provider.target_reached(here, target.point)
+            if not near(here, others):
+                stand = here
+        target = replace(target, stand=stand)
+        if not target.same_as(previous):
+            logger.debug("%s heads for %s.", self, target)
+        self._target = target
+        return target
 
 
 class AreaWanderSource:
@@ -590,27 +659,32 @@ class AreaWanderSource:
         self.rng = random.Random()
         self._destination: Point | None = None
 
-    def next(self) -> Point:
+    def target(self, observation: Observation) -> Target:
         """
         The current point until the character is within `ARRIVAL` of it, or it
         is off `AREA_STRETCHES`; then a new one. An unsure position holds it.
+        It looks at no mob: every Target is `look_around`.
         """
         stretches = self._stretches()
         target = self._destination
         if target is None or not on_stretches(target, stretches):
-            return self._draw(stretches)
+            return Target(self._draw(stretches), "look_around")
         reading = self.provider.position()
         if reading.value is None:
-            return target
+            return Target(target, "look_around")
         position = (reading.value.x, reading.value.y)
         if math.dist(position, target) > self.ARRIVAL:
-            return target
+            return Target(target, "look_around")
         self.provider.target_reached(position, target)
-        return self._draw(stretches)
+        return Target(self._draw(stretches), "look_around")
 
-    def abandon(self) -> Point:
+    def abandon(self, observation: Observation) -> Target:
         """A fresh random point on `AREA_STRETCHES`."""
-        return self._draw(self._stretches())
+        return Target(self._draw(self._stretches()), "abandon")
+
+    def allows(self, point: Point) -> bool:
+        """Whether `point` is on a stretch of `AREA_STRETCHES`."""
+        return on_stretches(point, self._stretches())
 
     def _stretches(self) -> tuple[Stretch, ...]:
         stretches = self.provider.read(AREA_STRETCHES)

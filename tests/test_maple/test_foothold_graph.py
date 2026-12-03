@@ -482,6 +482,58 @@ def test_reachable_lists_the_surfaces_a_path_reaches() -> None:
     assert graph.reachable((50, 200)) == (b,)
 
 
+# --- travel times (#708) ------------------------------------------------------
+
+
+def test_travel_times_are_each_spots_quickest_path_from_one_search() -> None:
+    ground = platform(1, -500, 500, 0)
+    top = platform(2, -300, 0, -202)
+    r = rope(1, 0, -200, -40)
+    graph = FootholdGraph.from_surfaces([ground, top], [], [r], PHYSICS)
+    start = (0, 0)
+    spots = [(-100, -202), (400, 0), (-450, 0), (0, -120), (0, 0)]
+
+    times = graph.travel_times(start, spots)
+
+    expected = []
+    for spot in spots:
+        path = graph.path(start, spot)
+        assert path is not None
+        expected.append(pytest.approx(path.duration))
+    assert times == expected
+    assert times[-1] == 0.0
+    assert times[1] == pytest.approx(400 / 101)
+
+
+def test_a_spot_no_path_reaches_or_on_no_surface_has_no_travel_time() -> None:
+    a, b = platform(1, 0, 100, 0), platform(2, -1000, 1000, 200)
+    graph = FootholdGraph.from_surfaces([a, b], [], [], PHYSICS)
+
+    # From the low floor nothing climbs back up; (50, -500) is on nothing.
+    found = graph.travel_times((500, 200), [(50, 0), (50, -500), (400, 200)])
+
+    assert found == [None, None, pytest.approx(100 / 101)]
+    assert graph.travel_times((500, 200), []) == []
+
+
+def test_a_travel_time_from_a_start_on_no_surface_is_refused() -> None:
+    graph = FootholdGraph.from_surfaces([platform(1, 0, 100, 0)], [], [], PHYSICS)
+
+    with pytest.raises(ValueError, match="start"):
+        graph.travel_times((50, -100), [(60, 0)])
+
+
+def test_a_travel_time_starts_with_the_moves_that_take_off_from_the_start() -> None:
+    a, b = gap()
+    graph = traced([a, b])
+
+    # From inside the jump's stretch, the jump right there lands at 171.3 in
+    # 0.8 s; from the stretch's stored ends it would land elsewhere, and walk.
+    (found,) = graph.travel_times((90.5, 0), [(171.3, 0)])
+
+    assert found == pytest.approx(0.8)
+
+
 # --- the arc -----------------------------------------------------------------
 
 

@@ -34,6 +34,7 @@ from maple.decision_makers.providers import (
     DestinationProvider,
     MinimapProvider,
     PathingProvider,
+    Target,
 )
 from maple.decision_makers.recovery import MovementRecovery, escalation_classes
 from maple.decision_makers.rotation import Rotation
@@ -131,7 +132,6 @@ def data() -> BotData:
         lambda: HERE,
         data=data,
         handle=1234,
-        frame=lambda: SimpleNamespace(pixels=None),
     )
     data.provide(PATH, object.__new__(PathingProvider), lambda: PATH_)
     data.provide(MINIMAP_SHOWN, object.__new__(MinimapProvider), lambda: True)
@@ -447,7 +447,11 @@ def _served_source_abandons(
     assert providers is not None
     source = providers.get(DestinationProvider).source
     given: list[Point] = []
-    monkeypatch.setattr(source, "abandon", lambda: given.append(ELSEWHERE) or ELSEWHERE)
+    monkeypatch.setattr(
+        source,
+        "abandon",
+        lambda _: given.append(ELSEWHERE) or Target(ELSEWHERE, "abandon"),
+    )
     return given
 
 

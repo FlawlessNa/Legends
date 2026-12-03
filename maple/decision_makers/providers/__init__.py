@@ -28,8 +28,9 @@ keys:
   served from it (#706).
 - `minimap`: the minimap's reading, and the character's virtual position,
   from the latest Observation.
-- `destination`: where the rotation heads next, and the platform it is on,
-  from the destination source the profile's `rotation` names (`sources/`).
+- `destination`: where the rotation heads next, and the platform it is on:
+  the point of the `Target` the destination source the profile's `rotation`
+  names decides from each Observation (`sources/`).
   `DESTINATION` is steerable: a DecisionMaker claims it to send the character
   elsewhere (`wander`, `wander_in_area`, or `botting.core.fixed` and
   `following`).
@@ -60,6 +61,8 @@ from .destination import (
     DESTINATION,
     DESTINATION_PLATFORM,
     DestinationProvider,
+    DestinationSource,
+    Target,
     wander,
     wander_in_area,
 )
@@ -208,6 +211,7 @@ __all__ = [
     "ChatProvider",
     "ClientProvider",
     "DestinationProvider",
+    "DestinationSource",
     "EquipmentMenuProvider",
     "Facing",
     "HuntingAreaProvider",
@@ -228,6 +232,7 @@ __all__ = [
     "ScreenReadersProvider",
     "SkillsProvider",
     "StatusBarProvider",
+    "Target",
     "actionable",
     "pathing",
     "position_or_unsure",

@@ -174,12 +174,13 @@ class Rebuffer(DecisionMaker):
 
 ## Adding a rotation
 
-A rotation is a destination source: it says where the character goes, and the one `Rotation` takes it there.
+A rotation is a destination source, the targeting policy: it says where the character goes, as a `Target` decided from each Observation, and the one `Rotation` takes it there.
 Add one without touching the others:
 
 1. **Write the source**, one module under `maple/decision_makers/providers/sources/`, shaped as `DestinationSource` (`providers/destination.py`).
-   `needs` lists the Data Keys it reads, `next()` returns the destination now (the current one until it is reached or no longer allowed), and `abandon()` returns a different one for Movement recovery.
-   It reads and emits through the `DestinationProvider` it is built with (`random.py` is the smallest example), and sends no keys.
+   `needs` lists the Data Keys it reads, `target(observation)` returns the `Target` now (`sources/target.py`: the point, why, the mobs it aims at and the facing to arrive with), `abandon(observation)` returns a different one for Movement recovery, and `allows(point)` says whether a point is inside its fence.
+   It reads the Observation it is given and reads and emits through the `DestinationProvider` it is built with (`random.py` is the smallest example); it captures nothing, detects nothing and sends no keys.
+   Its own settings are the Provider's keywords, checked in `setup()`, as `hunt_travel_offset` and `hunt_switch_margin` are.
 2. **Register it**: one `register_source("name", YourSource)` line in `providers/destination.py`.
    The Provider's `needs` becomes the union of every source's, so a key your source reads is built for every bot that has a destination: its Provider does no I/O and refuses nothing while another rotation is named.
 3. **Add its name to `ROTATIONS`** in `maple/decision_makers/rotation_setting.py`.

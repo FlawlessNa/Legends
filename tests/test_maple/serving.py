@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
 import pytest
 
 from botting.core import (
@@ -31,7 +32,7 @@ from botting.core import (
     WindowProvider,
 )
 from botting.core.data_keys import resolve_providers
-from botting.screen import Reading, capture
+from botting.screen import Frame, Reading, capture
 from botting.utilities import Box
 from maple.decision_makers.perception import Observation
 from maple.decision_makers.providers import (
@@ -244,12 +245,17 @@ def attack(min_mobs: int, reach: Reach = WIDE_REACH, name: str = "Fixture") -> A
     return Attack(Armed(skill, reach), min_mobs)
 
 
+def _blank() -> Frame:
+    """A frame of nothing, captured at 0: what `destination` shows by default."""
+    return Frame(np.zeros((1, 1, 3), np.uint8), (1, 1), 0.0, True, True)
+
+
 def destination(
     world_map: WorldMap,
     at: Callable[[], Reading[VirtualPosition]],
     *,
     data: BotData | None = None,
-    frame: Callable[[], object] = lambda: None,
+    frame: Callable[[], object] = _blank,
     position_fusion: object = None,
     game_physics: Mapping[str, float] | None = None,
     handle: int = 0,
@@ -267,8 +273,9 @@ def destination(
 
     The window, the map and its mobs (none) are served by their Bot-level
     Providers; `POSITION` and `FRAME` are registered as `MinimapProvider` and
-    the perception register them, from `at` and `frame`, with no client, and
-    the Observation is `frame`'s (`observed`), unless `observe` gives one.
+    the perception register them, from `at` and `frame` (a blank frame unless
+    given), with no client, and the Observation is `frame`'s (`observed`),
+    unless `observe` gives one.
     The Hunting Area's keys and `ATTACKS` are registered as their Providers
     register them, from `area`, `stretches`, `presence` and `attacks`: None,
     as with a rotation other than `hunting_area`, unless given; `override`

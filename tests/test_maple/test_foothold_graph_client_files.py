@@ -5,6 +5,8 @@ store (`python -m game_data extract`). Marked `client_files`; run with
 `pytest -m lab`; it records its number as `graph_longest_ms` (`--junitxml`).
 """
 
+import functools
+import random
 import time
 from collections.abc import Callable, Iterator
 
@@ -208,6 +210,62 @@ def test_the_graphs_longest_query_on_ellinia_takes_under_20_ms(
     record_property("graph_longest_ms", round(1000 * longest, 1))
     assert longest < LONGEST_QUERY_S, (
         f"FootholdGraph's longest query {1000 * longest:.1f} ms"
+    )
+
+
+#: #708: the targeting policy's travel search on 10003061, the map of the
+#: movement-combat epic's runs. Over this, the policy would time only the 5
+#: best spots by straight line.
+TRAVEL_TIMES_S = 0.030
+
+
+@pytest.mark.lab
+def test_travel_times_on_10003061_take_under_30_ms(
+    physics: VRPhysics, record_property: Callable[[str, object], None]
+) -> None:
+    """
+    The spots `hunting_area` tries for 20 Bubblings standing at random on the
+    `test1` area's stretches, with the swordsman's two attacks of that run, from
+    a random spot on them: the slowest of 30 such searches.
+    """
+    # Imported here: a test of the model, which this one borrows a policy for.
+    from maple.decision_makers.providers.sources.hunting_area import candidates
+    from maple.model.characters.reach import Reach
+    from maple.model.world import HuntingArea
+    from tests.test_maple.serving import attack
+
+    world = WorldMap.load(10003061)
+    graph = FootholdGraph.build(world, physics)
+    stretches = HuntingArea(-214, -248, 474, 180).stretches(world)
+    reach = Reach(-75, -30, -47, -16)
+    attacks = (attack(3, reach, "Slash Blast"), attack(1, reach, "Power Strike"))
+    rng = random.Random(708)
+
+    def on_a_stretch() -> Point:
+        stretch = rng.choice(stretches)
+        x = rng.uniform(stretch.left, stretch.right)
+        y = stretch.y_at(x)
+        assert y is not None
+        return (x, y)
+
+    slowest, spots_tried = 0.0, 0
+    for _ in range(30):
+        mobs = [
+            (x - 28, y - 66, x + 28, y) for x, y in (on_a_stretch() for _ in range(20))
+        ]
+        spots = [
+            spot
+            for spot, _, _ in candidates(stretches, mobs, attacks, scale=(1.4, 1.4))
+        ]
+        start = on_a_stretch()
+        search = functools.partial(graph.travel_times, start, spots)
+        slowest = max(slowest, best_of(1, search))
+        spots_tried = max(spots_tried, len(spots))
+
+    record_property("travel_times_slowest_ms", round(1000 * slowest, 1))
+    record_property("travel_times_most_spots", spots_tried)
+    assert slowest < TRAVEL_TIMES_S, (
+        f"travel_times took {1000 * slowest:.1f} ms for up to {spots_tried} spots"
     )
 
 

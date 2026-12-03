@@ -43,7 +43,8 @@ on a rope), split wherever its landing surface changes. Ranges are found by
 tracing every whole virtual px of every surface, so they are exact to the px.
 
 **Queries.** `path` places the start and the goal on their surfaces, inserts
-them as temporary nodes, and runs A*. Nodes are the platforms' ends, the ropes'
+them as temporary nodes, and runs A*; `travel_times` inserts a start and
+any number of spots, and runs one Dijkstra search to them all (#708). Nodes are the platforms' ends, the ropes'
 ends, rope attachments, portals, and the ends and landings of every move.
 Costs are seconds: the physics' for walks, climbs, jumps, drops and falls;
 `PORTAL_TIME` and `TELEPORT_TIME` for the rest.
@@ -949,6 +950,34 @@ class FootholdGraph:
         query.link()
         return query.search(s, g)
 
+    def travel_times(
+        self,
+        start: Point,
+        spots: Sequence[Point],
+        *,
+        tolerance: float = PLACE_TOLERANCE,
+    ) -> list[float | None]:
+        """
+        The seconds of the quickest path from `start` to each of `spots`, from
+        one search: Dijkstra over the graph's own edges, with the start and the
+        spots added as temporary nodes, as `path` adds a start and a goal (#708).
+        A spot on no surface within `tolerance`, or that no path reaches, is
+        None. The seconds are the moves' own: no `JUMP_TIE_PENALTY`.
+
+        :raises ValueError: `start` lies on no surface within `tolerance`.
+        """
+        placed_start = self._place_or_raise("start", start, tolerance)
+        query = _Query(self)
+        first = query.add(*placed_start)
+        goals: list[int | None] = []
+        for spot in spots:
+            placed = self.place(spot, tolerance)
+            goals.append(None if placed is None else query.add(*placed))
+        query.take_offs(first, placed_start[0], placed_start[1])
+        query.link()
+        costs = query.costs(first, {goal for goal in goals if goal is not None})
+        return [None if goal is None else costs.get(goal) for goal in goals]
+
     def reachable(
         self, start: Point, *, tolerance: float = PLACE_TOLERANCE
     ) -> tuple[Surface, ...]:
@@ -988,7 +1017,8 @@ class FootholdGraph:
 
 
 class _Query:
-    """One `path` query: the static graph, plus its temporary nodes."""
+    """One query (`path`, `travel_times`, `reachable`): the static graph, plus
+    its temporary nodes."""
 
     def __init__(self, graph: FootholdGraph) -> None:
         self.graph = graph
@@ -1104,6 +1134,33 @@ class _Query:
                         came[to] = (node, edge)
                         heapq.heappush(frontier, (total + bound(to), total, to))
         return None
+
+    def costs(self, start: int, goals: set[int]) -> dict[int, float]:
+        """
+        The seconds from `start` to every node settled before the last of
+        `goals` is: Dijkstra, stopped once every goal is settled or nothing
+        is left to reach.
+        """
+        best = {start: 0.0}
+        done: dict[int, float] = {}
+        left = set(goals)
+        frontier = [(0.0, start)]
+        static, base, extra = self.graph._edges, self.base, self.edges
+        while frontier and left:
+            cost, node = heapq.heappop(frontier)
+            if node in done:
+                continue
+            done[node] = cost
+            left.discard(node)
+            edges = static[node] if node < base else ()
+            for group in (edges, extra.get(node, ())):
+                for edge in group:
+                    to = edge.to
+                    total = cost + edge.cost
+                    if total < best.get(to, math.inf) and to not in done:
+                        best[to] = total
+                        heapq.heappush(frontier, (total, to))
+        return done
 
     def _path(self, start: int, goal: int, came: dict[int, tuple[int, _Edge]]) -> Path:
         graph = self.graph

@@ -161,9 +161,16 @@ MOVEMENT_TARGET_REACHED: Final = "movement.target_reached"
 #: The Hunting Area the rotation hunts was set, once per Session, at start: the
 #: one the profile names, or the one chosen in the launch window.
 ROTATION_AREA_SET: Final = "rotation.area_set"
-#: The Hunting Area source picked a new destination, or became crowded out:
-#: where, why, and how many mobs a cast reaches from there.
+#: retired: never emitted since #708 (``destination.target`` says it). It was
+#: the Hunting Area source's new destination, or its becoming crowded out:
+#: ``x``, ``y`` in virtual px, ``why``, and ``mobs``, how many a cast reaches
+#: from there.
 ROTATION_DESTINATION_PICKED: Final = "rotation.destination_picked"
+
+# --- destination ----------------------------------------------------------
+#: The Destination source's Target changed (#708): another point, or the same
+#: one for another reason. Emitted by ``DestinationProvider``.
+DESTINATION_TARGET: Final = "destination.target"
 
 # --- area -----------------------------------------------------------------
 #: Another player settled in the Hunting Area, and the Discord alert went.
@@ -552,20 +559,26 @@ class AreaSetPayload(TypedDict):
     origin: str
 
 
-class DestinationPickedPayload(TypedDict):
+class DestinationTargetPayload(TypedDict):
     """
-    ``rotation.destination_picked``: the destination, in virtual px; ``why``
-    the source picked it: ``"mobs"`` (a cast there reaches the most mobs),
-    ``"look_around"`` (the cell seen least recently), ``"abandon"`` (movement
-    recovery's Abandon) or ``"crowded_out"`` (no part of the area is free of a
-    settled player: the character's last sure position); and ``mobs``, how
-    many of the mobs counted on the last look a cast from there reaches.
+    ``destination.target``: ``why`` the character goes there (``"mobs"``,
+    ``"look_around"``, ``"abandon"``, ``"crowded_out"`` or ``"claimed"``);
+    the spot, ``x`` and ``y`` in virtual px; ``mobs``, the feet of the mobs it
+    aims at, ``[x, y]`` in virtual px to 0.1; ``facing``, ``"left"`` or
+    ``"right"`` to arrive facing, None when no side is aimed; ``score``, the
+    source's score of the spot (``hunting_area``: mobs reached per second of
+    travel), None when it scores none; and ``frame_at``, when the frame the
+    Target was decided on was captured (``time.monotonic()``), None when no
+    Observation was made yet.
     """
 
+    why: str
     x: float
     y: float
-    why: str
-    mobs: int
+    mobs: list[list[float]]
+    facing: str | None
+    score: float | None
+    frame_at: float | None
 
 
 class AreaWatchPayload(TypedDict):
