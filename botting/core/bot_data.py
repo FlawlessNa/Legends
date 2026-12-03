@@ -500,13 +500,16 @@ class BotData:
     def store[T](self, key: Key[T], value: T) -> None:
         """
         Set `key`'s value without running its update. Called through
-        `Provider.store`.
+        `Provider.store`. A key that follows another is current once stored:
+        its next read does not update it again.
         :raises LookupError: no Provider has registered `key`.
         :raises ClaimHeld: `key` is claimed: its holder's source serves it.
         """
         self._refuse_unprovided(key)
         self._refuse_claimed(key.name)
-        self._managed[key.name].set(value)
+        managed = self._managed[key.name]
+        managed.set(value)
+        managed.stale = False
         self._changed(key.name)
 
     # --- Claims -------------------------------------------------------------------

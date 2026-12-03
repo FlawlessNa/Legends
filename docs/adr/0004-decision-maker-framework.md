@@ -166,6 +166,10 @@ This amendment starts with epic #705 (movement and combat); its later tickets ex
   It queues a pass on the worker and blocks the loop until it is done, as a refresh of the frame always has, so a decision that refreshes after its own keypress sees its effect.
 - **A failed position read is carried, not acted on.**
   The Observation holds why it failed; reading `POSITION` raises it on the loop, into `MinimapRecovery`, the same trigger and the same input as before.
+- **Each Observation's box is stored in `ON_SCREEN_POSITION` as it is published**, found or not, so `peek` gives the last box found, as it did when `MobsHitting` read the key each decision; a derived key nobody reads would keep only its first value.
+  A stored key is current: storing a key that follows another clears its staleness.
+- **A Pause does not stop perception.** Its task runs beside the Supervisor, not under it, so a paused Bot keeps capturing and running the models, and sends nothing.
+  The GPU and the capture stay in use while paused; stopping the task on a Pause is left to a later ticket, if that cost matters.
 - **`TrialRunner` samples the next Observation's position** (`OBSERVATION_READY`) instead of reading `POSITION_FUSION` with a reader of its own.
 
 ### Claims steer shared data

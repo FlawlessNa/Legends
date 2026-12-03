@@ -95,6 +95,8 @@ class _Senses:
         self.delay = delay
         #: Whether the fusion places the character; else it raises for recovery.
         self.places = True
+        #: Our box, as the character's detection finds it; None: not found.
+        self.ours: tuple[int, ...] | None = OURS
         self.last: Fusion | None = None
 
     # The minimap's reader.
@@ -118,9 +120,11 @@ class _Senses:
         self.ran["chat"] += 1
 
     # The character's detection, when the fusion chose no box.
-    def get_onscreen_position(self, *args: object, **kwargs: object) -> tuple[int, ...]:
+    def get_onscreen_position(
+        self, *args: object, **kwargs: object
+    ) -> tuple[int, ...] | None:
         self.ran["character"] += 1
-        return OURS
+        return self.ours
 
     # The mob's detection.
     def get_onscreen_mobs(
@@ -392,3 +396,45 @@ def test_perception_rate_sums_up_each_second(
     assert all(gap >= 20 for gap in rate["gaps_ms"])
     assert 20 <= rate["pass_median_ms"] <= rate["pass_max_ms"]
     assert rate["age_median_ms"] <= rate["age_max_ms"]
+
+
+# --- the last box found -------------------------------------------------------------
+
+
+def test_the_last_box_found_is_kept_when_nothing_reads_it(
+    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, released: list[_Rig]
+) -> None:
+    """
+    `MobsHitting` and the smart source fall back on `peek(ON_SCREEN_POSITION)`
+    when an Observation has no box, and only peek it: each Observation's box
+    is kept as it is published, by the task or by a refresh.
+    """
+    rig = _Rig(monkeypatch, mocker, gated=True)
+    released.append(rig)
+    here = (50, 60, 70, 120)
+    refreshed = (300, 60, 320, 120)
+    # By refreshes: not the setup pass's box, then none.
+    rig.capture.step(2)
+    rig.senses.ours = refreshed
+    rig.data.refresh(FRAME)
+    rig.senses.ours = None
+    rig.data.refresh(FRAME)
+    assert rig.data.read(OBSERVATION).on_screen is None
+    assert rig.data.peek(ON_SCREEN_POSITION) == refreshed
+
+    # By the task.
+    async def scenario() -> None:
+        task = asyncio.create_task(rig.provider.run())
+        try:
+            rig.senses.ours = here
+            rig.capture.step()
+            assert (await rig.next_observation()).on_screen == here
+            rig.senses.ours = None
+            rig.capture.step()
+            assert (await rig.next_observation()).on_screen is None
+            assert rig.data.peek(ON_SCREEN_POSITION) == here
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())

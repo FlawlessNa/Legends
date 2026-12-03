@@ -622,6 +622,15 @@ def test_refreshing_a_key_that_follows_another_refreshes_that_one_first() -> Non
     assert keys.data.read(SOURCE) == "xx"
 
 
+def test_a_key_that_follows_another_is_current_once_stored() -> None:
+    keys = _Derivation()
+    keys.data.store(SOURCE, "abcd")
+    keys.data.store(LENGTH, 9)
+
+    assert keys.data.read(LENGTH) == 9
+    assert keys.derived == 1
+
+
 def test_a_key_cannot_follow_one_that_is_not_registered() -> None:
     data = BotData(IGN)
     owner = object.__new__(Derived)

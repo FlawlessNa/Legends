@@ -58,6 +58,14 @@ class PerceptionProvider(Provider):
     `ON_SCREEN_POSITION`, `POSITION`), waits on the loop for an Observation
     the worker makes from a frame captured after the call, and publishes it.
     It blocks the loop for that pass, as a refresh of the frame always has.
+
+    **Each Observation's box is kept** in `ON_SCREEN_POSITION` as it is
+    published, found or not, so `peek(ON_SCREEN_POSITION)` is the last box
+    found even when nothing reads the key: the fallback of `MobsHitting` and
+    the smart source when an Observation has none.
+
+    **A Pause does not stop it.** The task runs beside the Supervisor, so a
+    paused Bot still captures and runs the models; it sends nothing.
     """
 
     needs = (
@@ -150,6 +158,7 @@ class PerceptionProvider(Provider):
         the worker while the loop waits, and announced.
         """
         made, took = self._worker.submit(self._pass).result()
+        self._keep_box(made)
         self._record(made, took)
         if self._signals is not None:  # a Provider built alone has none
             self.announce(OBSERVATION_READY, made)
@@ -185,8 +194,18 @@ class PerceptionProvider(Provider):
         if current is not None and current.captured_at > made.captured_at:
             return
         self.store(OBSERVATION, made)
+        self._keep_box(made)
         self._record(made, took)
         self.announce(OBSERVATION_READY, made)
+
+    def _keep_box(self, made: Observation) -> None:
+        """
+        On the loop: `made`'s box in `ON_SCREEN_POSITION`'s history, so its
+        last known value is the last box found. Not yet at setup, before the
+        key is registered: its first read takes the first Observation's.
+        """
+        if self.data.is_provided(ON_SCREEN_POSITION):
+            self.store(ON_SCREEN_POSITION, made.on_screen)
 
     # --- perception.rate -----------------------------------------------------------
 

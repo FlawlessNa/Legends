@@ -66,6 +66,11 @@ generic; the Observation and `perceive` are `maple`'s
   next pass at once. A frame that repeats the last one (an unchanged screen)
   is looked at again only after 0.25 s. Reading any perception key runs no
   model and captures nothing.
+- **Our box is kept for its fallback.** Each Observation's box is stored in
+  `ON_SCREEN_POSITION` as it is published, so `peek(ON_SCREEN_POSITION)` is
+  the last box found, which `MobsHitting` and the smart source fall back on.
+- **A Pause does not stop it.** The task runs beside the Supervisor, so a
+  paused Bot keeps capturing and running the models.
 - **A refresh waits for a new frame.** `refresh(OBSERVATION)`, or of a key
   that follows it (`refresh(FRAME)` after a DecisionMaker's own keypress),
   queues a pass on the same worker and blocks the loop until it is done, as
