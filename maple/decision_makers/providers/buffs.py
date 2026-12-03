@@ -8,7 +8,7 @@ from botting.screen import Reading
 from maple.screen.buffs import BuffsReader, BuffState
 
 from .character import BUFF_NAMES
-from .client import FRAME
+from .perception import FRAME
 from .screen_readers import BUFFS_READER
 
 

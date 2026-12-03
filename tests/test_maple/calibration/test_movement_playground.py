@@ -37,8 +37,8 @@ from maple.calibration.records import CycleRecord, ListSink, TrialOutcome
 from maple.calibration.specs import TrialSchedule
 from maple.decision_makers.providers import (
     FRAME,
-    ClientProvider,
     MapProvider,
+    PerceptionProvider,
     ProfileProvider,
     ScreenReadersProvider,
 )
@@ -398,8 +398,8 @@ def harness(tmp_path: Path) -> _Runner:
     A `PlaygroundRunner` without its Session: its `setup()` asks Main Process for
     a lock, so the runner is built from `_setup` on, over a real `BotData` on a
     Corpus map, with the Bot-level Providers `MapleBot` builds, as the
-    `TrialRunner` checks build theirs. Its position reader hands out the
-    positions a check queues, as fused reads.
+    `TrialRunner` checks build theirs. Its position (`_quiet_position`) hands
+    out the positions a check queues, as fused reads.
     """
     positions: list[tuple[float, float]] = []
     data = BotData("Lab")
@@ -415,7 +415,7 @@ def harness(tmp_path: Path) -> _Runner:
     providers.add(ProfileProvider)
     # What the position is read from; the position itself is stood in for.
     providers.add(ScreenReadersProvider, sprites=None, minimap=_NoMinimap())
-    data.provide(FRAME, object.__new__(ClientProvider), lambda: None)
+    data.provide(FRAME, object.__new__(PerceptionProvider), lambda: None)
     pipe = _Pipe()
     link = mp.PlaygroundLink(commands=queue.Queue(), view={})
     sink = ListSink()
@@ -434,7 +434,7 @@ def harness(tmp_path: Path) -> _Runner:
         x, y = positions.pop(0) if positions else START
         return _read(x, y)
 
-    self._position_reader = virtual
+    self._quiet_position = virtual
     self.movement_handler.graph(self._physics())
     return _Runner(cast(mp.PlaygroundRunner, self), positions, pipe, link, sink)
 
@@ -531,7 +531,7 @@ def test_an_exception_releases_every_key_on_the_way_out(harness: _Runner) -> Non
         raise RuntimeError("a reader broke")
 
     _start_target(harness)
-    harness.runner._position_reader = broken  # pyright: ignore[reportAttributeAccessIssue, reportPrivateUsage] - the stand-in's seam
+    harness.runner._quiet_position = broken  # pyright: ignore[reportAttributeAccessIssue] - the stand-in's seam
 
     with pytest.raises(ExceptionGroup) as raised:
         asyncio.run(_supervised(harness.runner))
@@ -681,7 +681,7 @@ def _end_by(h: _Runner, how: str) -> None:
         def broken() -> Reading[VirtualPosition]:
             raise RuntimeError("a reader broke")
 
-        h.runner._position_reader = broken  # pyright: ignore[reportAttributeAccessIssue, reportPrivateUsage] - the stand-in's seam
+        h.runner._quiet_position = broken  # pyright: ignore[reportAttributeAccessIssue] - the stand-in's seam
         with pytest.raises(ExceptionGroup) as raised:
             asyncio.run(_supervised(h.runner))
         assert raised.group_contains(DecisionMakerCrashed, match="a reader broke")

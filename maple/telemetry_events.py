@@ -31,6 +31,7 @@ four Log Buckets - those partition code for routing and carry a catch-all
   event.
 * ``position`` - each read of the character's virtual position, whatever it
   read (#392).
+* ``perception`` - how often Observations were made, and how fresh (#706).
 
 This module sits at the package root rather than under ``decision_makers/`` or
 ``model/`` because movement telemetry is assembled across both - anywhere
@@ -92,6 +93,16 @@ COMBAT_PARTIAL_REACH: Final = "combat.partial_reach"
 #: ``combat.mobs_hit``'s ``frame_at``, it bounds how long a mob was in reach
 #: before its attack.
 COMBAT_LOOKED: Final = "combat.looked"
+#: The first Observation a decision looked at with an attack it could choose,
+#: after one without (#706): the start of a run of them. It carries the
+#: Correlation ID of the decision that saw it, which the cast it leads to
+#: carries too. The reaction is that cast's first ``key.down`` ``t`` minus this
+#: ``frame_at``.
+COMBAT_IN_REACH: Final = "combat.in_reach"
+#: The first Observation a decision looked at with a mob on screen, after one
+#: without (#706). The cast it leads to names its Correlation ID
+#: (``combat.mobs_hit``'s ``in_sight``): the time from sight to cast.
+COMBAT_IN_SIGHT: Final = "combat.in_sight"
 #: retired: never emitted since #631
 COMBAT_TELECAST: Final = "combat.telecast"
 #: retired: never emitted since #631
@@ -176,6 +187,13 @@ POSITION_READ: Final = "position.read"
 #: per read, saying which path found it, so an analyzer can count how often
 #: the position fusion's box was served and how often the detection model's.
 POSITION_ON_SCREEN: Final = "position.on_screen"
+
+# --- perception -----------------------------------------------------------
+
+#: Once a second, the Observations published in it: how many, the gaps
+#: between them, how long each took to make and how old each was when
+#: published, and how many showed a mob (#706).
+PERCEPTION_RATE: Final = "perception.rate"
 
 
 class MapCheckPayload(TypedDict):
@@ -301,6 +319,38 @@ class MobsHitPayload(FeetAnchor):
     mobs: list[MobOffset]
     #: The decision's frame's ``captured_at`` (``time.monotonic()``, seconds):
     #: the clock of ``key.down``'s ``t``.
+    frame_at: float
+    #: Since #706, the Correlation ID of the ``combat.in_reach`` this cast is
+    #: the first of, or None when its run of reach had a cast already. It is
+    #: this cast's own Correlation ID.
+    in_reach: str | None
+    #: Since #706, the Correlation ID of the ``combat.in_sight`` this cast is
+    #: the first of, or None when its run of sight had a cast already.
+    in_sight: str | None
+
+
+class InReachPayload(FeetAnchor):
+    """
+    ``combat.in_reach``: the attack that could be chosen, the mobs it would
+    hit, and when the Observation's frame was captured.
+    """
+
+    attack: str
+    mob_count: int
+    #: The Observation's frame's ``captured_at`` (``time.monotonic()``,
+    #: seconds): the clock of ``key.down``'s ``t``.
+    frame_at: float
+
+
+class InSightPayload(TypedDict):
+    """
+    ``combat.in_sight``: how many mobs the Observation showed, and when its
+    frame was captured.
+    """
+
+    mobs: int
+    #: The Observation's frame's ``captured_at`` (``time.monotonic()``,
+    #: seconds).
     frame_at: float
 
 
@@ -586,7 +636,8 @@ class PositionReadPayload(TypedDict):
 class PositionOnScreenPayload(TypedDict):
     """
     ``position.on_screen``: our character's box on the client, in client px,
-    and which path found it (`OnScreenPositionProvider`, #680).
+    and which path found it (#680; once per Observation since #706,
+    `maple.decision_makers.perception.on_screen_box`).
 
     ``source`` is ``fused`` when the box is the one the position fusion chose
     on a `fused` read, ``detection`` when the detection model's fallback
@@ -601,6 +652,29 @@ class PositionOnScreenPayload(TypedDict):
     x2: int | None
     y2: int | None
     detail: str
+
+
+class PerceptionRatePayload(TypedDict):
+    """
+    ``perception.rate``: the Observations published in about a second.
+    Times are in ms, rounded to the ms.
+    """
+
+    #: How many Observations were published.
+    observations: int
+    #: The time between each one's frame and the one before's
+    #: (``captured_at``), in order.
+    gaps_ms: list[int]
+    #: How long making one took (the capture, the models and the readers): the
+    #: median and the longest.
+    pass_median_ms: float
+    pass_max_ms: float
+    #: How old each one's frame was when it was published: the median and the
+    #: oldest.
+    age_median_ms: float
+    age_max_ms: float
+    #: How many showed a mob.
+    with_mobs: int
 
 
 #: The ``MovementTypes`` names whose ``components`` length is a distance; every

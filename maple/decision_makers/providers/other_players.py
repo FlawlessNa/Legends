@@ -22,8 +22,8 @@ from botting.utilities import Box
 from maple.model.world import WorldMap
 from maple.screen.minimap import MinimapView, markers_in_virtual, shown_in_virtual
 
-from .client import FRAME
 from .map import WORLD_MAP
+from .perception import FRAME
 from .screen_readers import MINIMAP_READER
 
 type Point = tuple[float, float]

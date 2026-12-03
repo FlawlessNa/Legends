@@ -48,27 +48,25 @@ from maple.calibration.specs import (
     TrialSpec,
     TrialSpecError,
 )
+from maple.decision_makers.perception import Observation
 from maple.decision_makers.providers import (
     CALIBRATION,
     DESTINATION,
-    FRAME,
     MAP_ID,
-    MINIMAP_READING,
+    OBSERVATION_READY,
     PATH,
     POSITION,
     POSITION_FUSION,
     SKILLS,
     WORLD_MAP,
-    ClientProvider,
     DestinationProvider,
     MinimapProvider,
-    PositionReader,
 )
 from maple.decision_makers.trial_runner import TrialRunner
 from maple.model.mechanics.movement_mechanics_v2 import _NARROW_PLATFORM_THRESHOLD
 from maple.screen.position import PositionSource, VirtualPosition
 from tests.test_maple.movement_lab import corpus
-from tests.test_maple.serving import override, pathing
+from tests.test_maple.serving import observed, override, pathing
 
 ENTRY = next(e for e in corpus.FIXTURE_MAPS if e.name == "walk_corridor")
 
@@ -139,8 +137,6 @@ def harness() -> _Harness:
         virtual,
         initial_value=_read((float(start[0]), 0.0)),
     )
-    data.provide(MINIMAP_READING, object.__new__(MinimapProvider), lambda: None)
-    data.provide(FRAME, object.__new__(ClientProvider), lambda: None)
     data.provide(
         DESTINATION,
         object.__new__(DestinationProvider),
@@ -174,13 +170,13 @@ def harness() -> _Harness:
     self._applied_batch = None
     self._finished = False
     self._pathing = planner
-    self._position_reader = PositionReader(
-        self,
-        lambda *_: None,
-        fusion=lambda: self.read(POSITION_FUSION),
-        minimap=lambda: self.read(MINIMAP_READING),
-        frame=lambda: self.read(FRAME),
-    )
+
+    async def next_observation(signal: object) -> Observation:
+        """The next Observation: no fusion on this map, so its read failed."""
+        assert signal is OBSERVATION_READY
+        return observed(None, position_failure="no position fusion on this map")
+
+    self.wait_for = next_observation
     # What its run holds: `holds_for_run`, without a Supervisor to enter it.
     data.claim(
         DESTINATION,

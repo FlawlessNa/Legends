@@ -1,10 +1,12 @@
 """
 What the bot's DecisionMakers take from the chat reader: `ChatProvider`'s
 `CHAT_LINES` and `CHAT_SHOWN`, whether the log is shown (`CheckMobsStillSpawn`),
-where the chat starts (`MobsHitting`), and what the character is not looked for
-in (`OnScreenPositionProvider`). Stubbed readers, no client.
+where the chat starts (the Observation's play area, which `MobsHitting` reaches
+into), and what the character is not looked for in (`perceive`'s on-screen
+box). Stubbed readers, no client.
 """
 
+import dataclasses
 from typing import Any
 
 import numpy as np
@@ -16,14 +18,12 @@ from botting.core.bot_data import BotData
 from botting.screen import Frame, Reading, Status
 from botting.utilities import Box
 from maple.decision_makers import CheckMobsStillSpawn, MobsHitting
+from maple.decision_makers.perception import Senses, perceive
 from maple.decision_makers.providers import (
     CHAT_LINES,
-    CHAT_READER,
     CHAT_SHOWN,
     FRAME,
-    MINIMAP_BOX,
     ChatProvider,
-    OnScreenPositionProvider,
 )
 from maple.screen.chat import CHAT
 from tests.test_maple.serving import serve
@@ -95,20 +95,19 @@ def test_mob_spawn_check_shows_and_hides_the_chat_by_the_reader() -> None:
     assert CHAT in CheckMobsStillSpawn.screen_readers
 
 
-def _reading(values: dict[Key[Any], object]) -> Any:  # noqa: ANN401 - stands in for `read`
-    """A `read` that serves `values`, which a test changes."""
-    return lambda key: values[key]
+def _senses(**readers: Any) -> Senses:  # noqa: ANN401 - the readers' stand-ins
+    return Senses(handle=0, emit=lambda *_: None, **readers)
 
 
-def test_mobs_hitting_leaves_out_the_chat_from_its_top(mocker: MockerFixture) -> None:
-    hitting = object.__new__(MobsHitting)
+def test_the_play_area_stops_at_the_chat(mocker: MockerFixture) -> None:
+    """Where `MobsHitting` reaches down to: the chat's top, or the frame's
+    bottom when the chat isn't found."""
     reader = mocker.Mock()
-    hitting.read = _reading({FRAME: frame(h=300), CHAT_READER: reader})
     reader.region.return_value = Box(left=10, right=300, top=220, bottom=290)
-    assert hitting._chat_top() == 220  # pyright: ignore[reportPrivateUsage]
+    assert perceive(frame(h=300), _senses(chat=reader)).play_area.bottom == 220
 
     reader.region.return_value = None
-    assert hitting._chat_top() == 300  # pyright: ignore[reportPrivateUsage]
+    assert perceive(frame(h=300), _senses(chat=reader)).play_area.bottom == 300
     assert CHAT in MobsHitting.screen_readers
 
 
@@ -116,21 +115,19 @@ def test_the_on_screen_position_hides_the_minimap_and_the_chat_as_read(
     mocker: MockerFixture,
 ) -> None:
     """The character found inside the minimap or the chat isn't ours: both are
-    hidden, where their readers place them, in client pixels."""
-    provider = object.__new__(OnScreenPositionProvider)
+    hidden, where their readers last placed them, in client pixels."""
     minimap = Box(left=20, right=152, top=20, bottom=167)
     chat = Box(left=10, right=300, top=220, bottom=290)
-    reader = mocker.Mock()
-    values: dict[Key[Any], object] = {
-        FRAME: frame(),
-        MINIMAP_BOX: minimap,
-        CHAT_READER: reader,
-    }
-    provider.read = _reading(values)
+    reader, character = mocker.Mock(), mocker.Mock()
     reader.region.return_value = chat
+    character.get_onscreen_position.return_value = None
+    senses = _senses(chat=reader, character=character)
+    # No minimap reader: the box is the one the Observation before held.
+    held = dataclasses.replace(perceive(frame(), senses), minimap_box=minimap)
 
-    assert provider.regions_to_hide() == [minimap, chat]
+    perceive(frame(), senses, held)
+    assert character.get_onscreen_position.call_args.args[2] == [minimap, chat]
 
-    values[MINIMAP_BOX] = None
     reader.region.return_value = None
-    assert provider.regions_to_hide() == []
+    perceive(frame(), senses)
+    assert character.get_onscreen_position.call_args.args[2] == []

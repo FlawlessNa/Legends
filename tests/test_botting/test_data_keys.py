@@ -566,3 +566,119 @@ def test_a_provider_sends_actions_with_no_correlation_id() -> None:
 
     assert pipe.sent == [request]
     assert request.correlation_id is None
+
+
+# --- derived keys (#706) -------------------------------------------------------------
+
+
+class Derived(Provider):
+    """Provides SOURCE, which counts its updates, and LENGTH, derived from it."""
+
+
+SOURCE: Key[str] = Key("source", provider=Derived)
+LENGTH: Key[int] = Key("length", provider=Derived)
+
+
+class _Derivation:
+    """`SOURCE` and `LENGTH` on a `BotData`, and how often each was updated."""
+
+    def __init__(self) -> None:
+        self.sourced = 0
+        self.derived = 0
+        self.data = BotData(IGN)
+        owner = object.__new__(Derived)
+        # A threshold no test reaches: SOURCE changes only when refreshed or stored.
+        self.data.provide(SOURCE, owner, self._source, threshold=1e9)
+        self.data.provide(LENGTH, owner, self._length, follows=SOURCE)
+
+    def _source(self) -> str:
+        self.sourced += 1
+        return "x" * self.sourced
+
+    def _length(self) -> int:
+        self.derived += 1
+        return len(self.data.read(SOURCE))
+
+
+def test_a_key_that_follows_another_is_derived_once_per_value_of_it() -> None:
+    keys = _Derivation()
+    assert (keys.sourced, keys.derived) == (1, 1), "each read once at registration"
+
+    for _ in range(3):
+        assert keys.data.read(LENGTH) == 1
+    assert keys.derived == 1
+
+    keys.data.store(SOURCE, "abc")
+    assert keys.data.read(LENGTH) == 3
+    assert keys.data.read(LENGTH) == 3
+    assert (keys.sourced, keys.derived) == (1, 2)
+
+
+def test_refreshing_a_key_that_follows_another_refreshes_that_one_first() -> None:
+    keys = _Derivation()
+
+    assert keys.data.refresh(LENGTH) == 2
+    assert (keys.sourced, keys.derived) == (2, 2)
+    assert keys.data.read(SOURCE) == "xx"
+
+
+def test_a_key_that_follows_another_is_current_once_stored() -> None:
+    keys = _Derivation()
+    keys.data.store(SOURCE, "abcd")
+    keys.data.store(LENGTH, 9)
+
+    assert keys.data.read(LENGTH) == 9
+    assert keys.derived == 1
+
+
+def test_a_key_cannot_follow_one_that_is_not_registered() -> None:
+    data = BotData(IGN)
+    owner = object.__new__(Derived)
+    owner.data = data
+    with pytest.raises(ValueError, match="following 'source', which is not registered"):
+        data.provide(LENGTH, owner, lambda: 0, follows=SOURCE)
+
+
+# --- Provider tasks (#706) -----------------------------------------------------------
+
+#: What `Ticking`'s task did: "started", then "stopped" once cancelled.
+TASK_LOG: list[str] = []
+
+
+class Ticking(Logged):
+    """Provides TICK, and runs a task until its Bot stops."""
+
+    def setup(self) -> None:
+        super().setup()
+        self.register(TICK, lambda: 0)
+
+    async def run(self) -> None:
+        TASK_LOG.append("started")
+        try:
+            await asyncio.Event().wait()
+        finally:
+            TASK_LOG.append("stopped")
+
+
+TICK: Key[int] = Key("tick", provider=Ticking)
+
+
+class TickReader(Idle):
+    reads = (TICK,)
+
+
+def test_a_providers_task_runs_beside_the_decision_makers_until_the_bot_stops() -> None:
+    TASK_LOG.clear()
+
+    async def scenario() -> None:
+        async with _started(TickReader):
+            async with asyncio.timeout(5):
+                while not TASK_LOG:
+                    await asyncio.sleep(0)
+            assert TASK_LOG == ["started"]
+
+    asyncio.run(scenario())
+
+    assert TASK_LOG == ["started", "stopped"]
+    assert Ticking.runs()
+    assert not Counter.runs(), "a Provider with no task runs none"

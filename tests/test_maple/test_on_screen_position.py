@@ -1,8 +1,9 @@
 """
-Our character's box on screen (#680): `ON_SCREEN_POSITION` is the box of the
-character the position fusion chose when its read is `fused`, and the
-detection model's (`Character.get_onscreen_position`) otherwise, with which
-answered in `position.on_screen`. The fusion is the real `PositionFusion` on
+Our character's box on screen (#680): the Observation's (`on_screen_box`, which
+`ON_SCREEN_POSITION` serves) is the box of the character the position fusion
+chose when its read is `fused`, and the detection model's
+(`Character.get_onscreen_position`) otherwise, with which answered in
+`position.on_screen`. The fusion is the real `PositionFusion` on
 `test_position_fusion`'s made-up readings; the model is a stub.
 
 `Character`'s side: a `MyCharacter` box is a character, and ours, to the
@@ -17,18 +18,13 @@ import numpy as np
 import pytest
 from pytest_mock import MockerFixture
 
-from botting.core import HANDLE, Key
 from botting.screen import Reading
 from botting.visuals import InGameDetectionVisuals
-from maple.decision_makers.providers import (
-    CHARACTER,
-    CHAT_READER,
-    FRAME,
-    MINIMAP_BOX,
-    POSITION,
-    POSITION_FUSION,
+from maple.decision_makers.perception import (
+    DETECTION_THRESHOLD,
+    Senses,
+    on_screen_box,
 )
-from maple.decision_makers.providers.on_screen import OnScreenPositionProvider
 from maple.model.characters import Swordsman
 from maple.screen.position import (
     CharacterSighting,
@@ -67,8 +63,8 @@ def ours_at(
 
 
 class Served:
-    """An `OnScreenPositionProvider` whose keys are these values, and the
-    records it emitted."""
+    """`on_screen_box` with this fusion and position, and the records it
+    emitted."""
 
     def __init__(
         self,
@@ -79,26 +75,17 @@ class Served:
     ) -> None:
         self.character = mocker.Mock()
         self.character.get_onscreen_position.return_value = detected
-        chat = mocker.Mock()
-        chat.region.return_value = None
-        self.values: dict[Key[Any], object] = {
-            HANDLE: 7,
-            CHARACTER: self.character,
-            FRAME: screen(),
-            MINIMAP_BOX: None,
-            CHAT_READER: chat,
-            POSITION_FUSION: reader,
-        }
-        if position is not None:
-            self.values[POSITION] = position
+        self.fused = None if reader is None else reader.last
+        self.position = position or Reading.unsure(0.0, "not read")
         self.emitted: list[tuple[str, Mapping[str, Any] | None]] = []
-        provider = object.__new__(OnScreenPositionProvider)
-        provider.read = lambda key: self.values[key]  # pyright: ignore[reportAttributeAccessIssue]
-        provider.emit = lambda kind, payload=None: self.emitted.append((kind, payload))  # pyright: ignore[reportAttributeAccessIssue]
-        self.provider = provider
+        self.senses = Senses(
+            handle=7,
+            emit=lambda kind, payload=None: self.emitted.append((kind, payload)),
+            character=self.character,
+        )
 
     def find(self) -> tuple[int, int, int, int] | None:
-        return self.provider._find()  # pyright: ignore[reportPrivateUsage]
+        return on_screen_box(screen(), self.senses, self.fused, self.position, [])
 
 
 def read(finder: Finder, marker: Reading[tuple[int, int]] | None = None) -> Any:  # noqa: ANN401 - (fusion, its position)
@@ -170,9 +157,8 @@ def test_when_neither_finds_it_there_is_no_box(mocker: MockerFixture) -> None:
 
 
 def test_a_map_without_a_fusion_reads_no_position(mocker: MockerFixture) -> None:
-    """No minimap, no fusion: the position isn't read (it would fail into
-    the minimap's recovery), and the model answers."""
-    served = Served(mocker, None)  # POSITION isn't served: reading it raises
+    """No minimap, no fusion: no position is read, and the model answers."""
+    served = Served(mocker, None)
 
     assert served.find() == DETECTED
     (_, payload), *_ = served.emitted
@@ -237,8 +223,8 @@ def character_with(
 def test_a_model_with_my_character_is_in_front_of_our_tag(
     monkeypatch: pytest.MonkeyPatch, no_models: None
 ) -> None:
-    """Its detections go through the prediction cache, at the threshold the
-    on-screen read uses, so one frame is detected on once."""
+    """Its detections go through the prediction cache, at the threshold every
+    model runs at in perception, so one frame is detected on once."""
     found = [
         detection("Character", (100, 50, 140, 120), 0.9),
         detection("MyCharacter", (500, 200, 530, 260), 0.8),
@@ -251,7 +237,7 @@ def test_a_model_with_my_character_is_in_front_of_our_tag(
     assert finder.learn_own(screen(), (0, 0)) is True
     reading = finder.find(screen())
     assert [s.own for s in reading.value or []] == [False, True]
-    assert calls == [(7, (768, 1366, 3), OnScreenPositionProvider.ACCEPTANCE)]
+    assert calls == [(7, (768, 1366, 3), DETECTION_THRESHOLD)]
 
 
 @pytest.mark.parametrize("model", [StubModel([]), None])

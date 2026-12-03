@@ -6,6 +6,7 @@ Contains methods for reading text, detecting colors or images in the game window
 import functools
 import logging
 import os
+import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
@@ -286,6 +287,10 @@ class InGameDetectionVisuals(InGameBaseVisuals, ABC):
         )
     _model_cls_name: str | None = None
     DEFAULT_THRESHOLD = 0.65
+    #: One inference at a time, in the whole process: `run_detection_model`
+    #: holds it for its caches, the model call and its `detection.pass`, so a
+    #: perception thread and the event loop never interleave in them (#706).
+    _detection_lock: ClassVar[threading.Lock] = threading.Lock()
 
     def __init__(self) -> None:
         self._set_model_for_cls()
@@ -383,8 +388,22 @@ class InGameDetectionVisuals(InGameBaseVisuals, ABC):
         Each call emits `detection.pass` (#699): a cache hit, or the model run's
         time, measured around the call that already returns the result, with no
         device synchronisation added.
+
+        The whole of it holds `_detection_lock`: its caches, the model call and
+        the emit, so two threads detect one after the other (#706).
         # TODO - Try to reduce iou for less overlapping.
         """
+        with InGameDetectionVisuals._detection_lock:
+            return cls._run_detection_model(cache_id, image, threshold)
+
+    @classmethod
+    def _run_detection_model(
+        cls,
+        cache_id: int,
+        image: np.ndarray,
+        threshold: float | None,
+    ) -> Results:
+        """`run_detection_model`, its lock held."""
         threshold = threshold or cls.DEFAULT_THRESHOLD
         hashed_args = hash((image.tobytes(), threshold))
         cached = InGameDetectionVisuals._arg_cache[cache_id] == hashed_args

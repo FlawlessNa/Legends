@@ -24,7 +24,6 @@ from maple.decision_makers.providers import (
     AREA_PRESENCE,
     AREA_STRETCHES,
     HUNTING_AREA,
-    MapProvider,
     OtherPlayers,
 )
 from maple.decision_makers.providers import hunting_area as module
@@ -158,8 +157,8 @@ def built(
         frames=Frame,
         handle=HANDLE,
         minimap=reader or Reader(),
+        world_map=world,
     )
-    served.providers.add(MapProvider, map_id=world.id, world_map=world)
     served.providers.settings.update(settings)
     assemble(served, _Reads)
     return served

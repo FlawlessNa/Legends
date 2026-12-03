@@ -9,6 +9,8 @@ itself delay the loop.
 """
 
 import asyncio
+import threading
+import time
 from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any
@@ -303,3 +305,49 @@ def test_a_model_run_and_a_cache_hit_each_record_a_pass(
         "cached": True,
         "elapsed_ms": None,
     }
+
+
+def test_two_threads_detecting_one_frame_run_the_model_once_one_after_the_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Perception's worker and a reader on the loop may detect at once (#706): the
+    lock over `run_detection_model` lets one in at a time, so the second finds
+    the first's result in the cache instead of running the model beside it.
+    """
+    monkeypatch.setattr(in_game_visuals, "emit_event", lambda *_, **__: None)
+    image = np.zeros((40, 60, 3), np.uint8)
+    inside: list[int] = []
+    most = 0
+    runs = 0
+    guard = threading.Lock()
+
+    def model(img: np.ndarray, **kwargs: object) -> list[Results]:
+        nonlocal most, runs
+        with guard:
+            inside.append(1)
+            most = max(most, len(inside))
+            runs += 1
+        time.sleep(0.05)
+        with guard:
+            inside.pop()
+        return [Results(orig_img=img, path="", names={0: "_Detected"})]
+
+    monkeypatch.setattr(_Detected, "detection_model", model)
+    InGameDetectionVisuals.register_cache_id(4322)
+    start = threading.Barrier(2)
+    results: list[Results] = []
+
+    def detect() -> None:
+        start.wait()
+        results.append(_Detected.run_detection_model(4322, image))
+
+    threads = [threading.Thread(target=detect) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+
+    assert (runs, most) == (1, 1)
+    assert len(results) == 2
+    assert results[0] is results[1]

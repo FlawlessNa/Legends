@@ -3,27 +3,25 @@ Smart rotation (`DestinationProvider`) reads mob rectangles as x1, y1, x2, y2
 (issue #74), and places them in virtual px through the camera of the frame they
 were found on (#398), on the platform of the destination.
 
-Faked at the BotData level, with the mobs' detection stubbed: no game client is
-involved. The Provider is built as assembly builds it (`serving.destination`).
+Faked at the BotData level, with the Observation's mobs stubbed: no game client
+is involved. The Provider is built as assembly builds it (`serving.destination`).
 """
-
-from collections.abc import Sequence
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 import maple.decision_makers.providers.sources.smart as smart_module
 from botting.screen import Frame, Reading
-from maple.decision_makers.providers import (
-    DESTINATION,
-    ON_SCREEN_POSITION,
-    OnScreenPositionProvider,
+from maple.decision_makers.mob_detection import (
+    mob_boxes_in_virtual_px,
+    mobs_in_virtual_px,
 )
+from maple.decision_makers.perception import SeenMob
+from maple.decision_makers.providers import DESTINATION
 from maple.model.world import WorldMap
 from maple.screen.position import Camera, PositionSource, VirtualPosition
 from tests.test_maple.movement_lab.fixture_maps import walk_corridor
-from tests.test_maple.serving import attack, destination
+from tests.test_maple.serving import attack, destination, observed
 
 #: One floor from x 0 to 700: flat at y 0 to x 300, a slope up to y -20 at x 400,
 #: then flat again.
@@ -47,24 +45,31 @@ def _target(
     """
     position = Reading.read(VirtualPosition(*here, PositionSource.FUSED), 0.0)
     image = Frame(np.zeros((600, 1000, 3), np.uint8), CLIENT, 0.0, True, True)
+    seen = tuple(SeenMob(box) for box in mobs)
+    if camera is not None:
+        seen = tuple(
+            SeenMob(box, virtual, feet)
+            for box, virtual, feet in zip(
+                mobs,
+                mob_boxes_in_virtual_px(list(mobs), CLIENT, camera),
+                mobs_in_virtual_px(list(mobs), CLIENT, camera),
+                strict=True,
+            )
+        )
+    # The character's box on screen, x1, y1, x2, y2: mobs are counted around it.
+    character = (90, 40, 110, 70)
     provider = destination(
         WORLD,
         lambda: position,
         frame=lambda: image,
-        position_fusion=SimpleNamespace(camera=camera),
+        observe=lambda frame: observed(
+            frame, camera=camera, mobs=seen, position=position, on_screen=character
+        ),
         handle=1,
         smart_rotation_enabled=True,
         attacks=(attack(2),),
     )
     data = provider.data
-    # The character's box on screen, x1, y1, x2, y2: the mask is built around it.
-    character = (90, 40, 110, 70)
-    data.provide(
-        ON_SCREEN_POSITION,
-        object.__new__(OnScreenPositionProvider),
-        lambda: character,
-        initial_value=character,
-    )
     data.store(DESTINATION, here)
     # Skip the "already on target" gate and the wait on it.
     source = provider.source
@@ -72,13 +77,7 @@ def _target(
     source._first_time_on_target = False
     source._last_target_reached_at = 0.0
     source.TIME_ON_TARGET = 0.0
-
-    def detect(*args: object, **kwargs: object) -> list[Sequence[int]]:
-        return list(mobs)
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(smart_module, "get_mobs_positions_in_img", detect)
-        return source.next()
+    return source.next()
 
 
 @pytest.mark.parametrize(

@@ -19,33 +19,35 @@ from botting.core import (
 )
 from maple.actions.skills_related_v2 import cast_skill_compiler
 from maple.model.characters.placed_reach import Placement
-from maple.screen.chat import CHAT, ChatReader
+from maple.screen.chat import CHAT
 from maple.screen.minimap import MINIMAP
 from maple.screen.name_tag import NAME_TAGS
 from maple.screen.position.camera import play_area_size
 from maple.telemetry_events import (
+    COMBAT_IN_REACH,
+    COMBAT_IN_SIGHT,
     COMBAT_LOOKED,
     COMBAT_MOBS_HIT,
     COMBAT_PARTIAL_REACH,
     FeetAnchor,
+    InReachPayload,
+    InSightPayload,
     LookedPayload,
     MobOffset,
     MobsHitPayload,
     PartialReachPayload,
 )
 
-from .attack_choice import ClientBox, choose, partial
-from .mob_detection import get_mobs_positions_in_img
+from .attack_choice import Choice, ClientBox, choose, partial
+from .perception import Observation
 from .providers import (
     ATTACKS,
     CHAT_READER,
     FACING,
-    FRAME,
     HANDLE,
     MOBS,
+    OBSERVATION,
     ON_SCREEN_POSITION,
-    POSITION,
-    WORLD_MAP,
     Attack,
 )
 from .rotation import Rotation
@@ -62,25 +64,29 @@ class MobsHitting(DecisionMaker):
     reach, facing as `facing` says, cancelling the rotation's movement for the
     cast (spec #631 § 6).
 
-    One cast at a time, through its gate: a decision waits for the gate, checks
-    the ladder, detects the mobs once on one frame, goes down the attacks, then
-    sends the cast, whose callback leaves the gate from Main Process once the
-    cast is done. A decision that sends nothing leaves it itself.
+    One cast at a time, through its gate: a decision waits for the gate, takes
+    the latest Observation (#706), checks the ladder, goes down the attacks with
+    its mobs, then sends the cast, whose callback leaves the gate from Main
+    Process once the cast is done. A decision that sends nothing leaves it
+    itself.
+
+    Each decision also tells when an attack first became possible
+    (`combat.in_reach`) and when a mob was first on screen (`combat.in_sight`),
+    after a decision without, so a run measures the reaction (#706).
     """
 
     screen_readers = (MINIMAP, CHAT, NAME_TAGS)
+    #: `MOBS` is read by perception, which detects them; it stays declared so a
+    #: Bot of this DecisionMaker builds the map's mobs (`MapleBot`).
     reads = (
         HANDLE,
         ATTACKS,
         FACING,
-        FRAME,
+        OBSERVATION,
         MOBS,
         CHAT_READER,
-        WORLD_MAP,
         ON_SCREEN_POSITION,
     )
-    #: The ladder check takes the position the rotation read last, never reads one.
-    observes = (POSITION,)
     cancels = (Rotation,)
 
     def __init__(
@@ -106,6 +112,11 @@ class MobsHitting(DecisionMaker):
         #: Whether a client size with no known play area was logged: once per
         #: Session.
         self._no_play_area_logged = False
+        #: The Correlation ID of the `combat.in_reach` and `combat.in_sight` of
+        #: the run in progress; None when the last decision had none. The
+        #: run's first cast takes them (`combat.mobs_hit`).
+        self._reach_run: _Run = _Run()
+        self._sight_run: _Run = _Run()
 
     def setup(self) -> None:
         """
@@ -191,42 +202,15 @@ class MobsHitting(DecisionMaker):
                 timeout,
             )
 
-    def _chat_top(self) -> int:
-        """
-        Where the chat starts, in client pixels: mobs under it are out of
-        reach. The frame's bottom when the chat isn't found whole, so nothing is
-        left out on a guess.
-        """
-        frame = self.read(FRAME)
-        region = self._chat_reader().region(frame)
-        return frame.pixels.shape[0] if region is None else region.top
-
-    def _chat_reader(self) -> ChatReader:
-        reader = self.read(CHAT_READER)
-        assert reader is not None, "setup() refuses a Bot without one"
-        return reader
-
-    def _currently_on_ladder(self) -> bool:
-        """
-        Whether the character is on a rope or a ladder of the bot's `WorldMap`,
-        where no skill is cast. An unsure position, or no map, isn't: the cast
-        is tried, as it was when the position was on no feature.
-        """
-        world_map = self.read(WORLD_MAP)
-        # The last read, without reading: the rotation reads it every cycle,
-        # and a read here would cost a camera match per cast.
-        reading = self.peek(POSITION)
-        if world_map is None or reading is None or reading.value is None:
-            return False
-        return world_map.rope_at((reading.value.x, reading.value.y)) is not None
-
     def _placement(
-        self, on_screen_pos: Sequence[int], client_size: tuple[int, int]
+        self, on_screen_pos: Sequence[int], observation: Observation
     ) -> Placement | None:
         """
-        Where a reach goes on this frame; None, logged once per Session, when
-        the client's size has no known play area to scale it by.
+        Where a reach goes on this Observation, down to the chat's top (its
+        play area); None, logged once per Session, when the client's size has
+        no known play area to scale it by.
         """
+        client_size = observation.client_size
         play_area = play_area_size(client_size)
         if play_area is None:
             if not self._no_play_area_logged:
@@ -239,7 +223,7 @@ class MobsHitting(DecisionMaker):
                 )
             return None
         return Placement.on_screen(
-            on_screen_pos, client_size, play_area, self._chat_top()
+            on_screen_pos, client_size, play_area, observation.play_area.bottom
         )
 
     def _report_partial(
@@ -269,53 +253,106 @@ class MobsHitting(DecisionMaker):
 
     async def _decide(self) -> None:
         """
-        Waits for the gate and skips a rope or a ladder. Then, on one frame,
-        detects the mobs once and casts the first attack with at least its
-        `min_mobs` in reach on a side, facing as `facing` says.
+        Waits for the gate, then takes the latest Observation and skips a rope or
+        a ladder. Then casts the first attack with at least its `min_mobs` of
+        the Observation's mobs in reach on a side, facing as `facing` says.
 
-        A cast is recorded as `combat.mobs_hit`; a decision that detected and
-        cast nothing as `combat.looked`. Both carry the frame's capture time,
-        which the attack's `key.down` is measured from (#699).
+        A cast is recorded as `combat.mobs_hit`; a decision that cast nothing as
+        `combat.looked`. Both carry the frame's capture time, which the attack's
+        `key.down` is measured from (#699). The first decision with an attack
+        to choose, or a mob on screen, after one without, is recorded too
+        (`combat.in_reach`, `combat.in_sight`), and the cast it leads to names
+        it (#706).
         """
         await self.gate.enter()
-        if self._currently_on_ladder():
+        observation = self.read(OBSERVATION)
+        frame_at = observation.captured_at
+        if self._sight_run.look(bool(observation.mobs), self.correlation_id):
+            self.emit(COMBAT_IN_SIGHT, _sight(observation))
+        if observation.on_rope:
+            self._reach_run.look(False, self.correlation_id)
             await self.gate.leave()
             return
 
-        # The box read now, or the last one found when this read finds none.
-        on_screen_pos = self.read(ON_SCREEN_POSITION) or self.peek(ON_SCREEN_POSITION)
-        if on_screen_pos:
-            # One frame for the whole decision: the reach and the detections
-            # are of the same pixels.
-            frame = self.read(FRAME)
-            where = self._placement(on_screen_pos, frame.client_size)
-            if where is not None:
-                mobs = [
-                    _client_box(mob)
-                    for mob in get_mobs_positions_in_img(
-                        frame.pixels, self.read(MOBS), self.read(HANDLE)
-                    )
-                ]
-                choice = choose(self.attacks, mobs, where, self.read(FACING))
-                if choice is not None:
-                    hit: MobsHitPayload = {
-                        "mob_count": len(choice.mobs),
-                        "direction": choice.direction,
-                        "attack": choice.attack.skill.name,
-                        "mobs": [_offset(where, mob) for mob in choice.mobs],
-                        "frame_at": frame.captured_at,
-                        **_anchor(where, frame.origin),
-                    }
-                    self.emit(COMBAT_MOBS_HIT, hit)
-                    self.send(self._hit_mobs(choice.attack, choice.direction))
-                    return
-                looked: LookedPayload = {
-                    "frame_at": frame.captured_at,
-                    "mobs": len(mobs),
-                }
-                self.emit(COMBAT_LOOKED, looked)
-                self._report_partial(mobs, where, frame.origin)
+        # The box of this Observation, or the last one found when it has none.
+        on_screen_pos = observation.on_screen or self.peek(ON_SCREEN_POSITION)
+        where = (
+            None if not on_screen_pos else self._placement(on_screen_pos, observation)
+        )
+        if where is None:
+            self._reach_run.look(False, self.correlation_id)
+            await self.gate.leave()
+            return
+
+        mobs = [mob.box for mob in observation.mobs]
+        choice = choose(self.attacks, mobs, where, self.read(FACING))
+        if self._reach_run.look(choice is not None, self.correlation_id):
+            assert choice is not None, "a run of reach starts with a choice"
+            self.emit(COMBAT_IN_REACH, _reach(choice, where, observation))
+        if choice is not None:
+            hit: MobsHitPayload = {
+                "mob_count": len(choice.mobs),
+                "direction": choice.direction,
+                "attack": choice.attack.skill.name,
+                "mobs": [_offset(where, mob) for mob in choice.mobs],
+                "frame_at": frame_at,
+                "in_reach": self._reach_run.take(),
+                "in_sight": self._sight_run.take(),
+                **_anchor(where, observation.frame.origin),
+            }
+            self.emit(COMBAT_MOBS_HIT, hit)
+            self.send(self._hit_mobs(choice.attack, choice.direction))
+            return
+        looked: LookedPayload = {"frame_at": frame_at, "mobs": len(mobs)}
+        self.emit(COMBAT_LOOKED, looked)
+        self._report_partial(mobs, where, observation.frame.origin)
         await self.gate.leave()
+
+
+class _Run:
+    """
+    A run of decisions that each saw something (an attack to choose, a mob on
+    screen): its first decision's Correlation ID, until a cast takes it.
+    """
+
+    def __init__(self) -> None:
+        #: Whether the last decision saw it.
+        self.seeing = False
+        #: The run's first decision's Correlation ID, until a cast takes it.
+        self.started: str | None = None
+
+    def look(self, sees: bool, correlation_id: str | None) -> bool:
+        """
+        One decision: whether it starts a run, seeing what the last one did not.
+        The run is then this decision's.
+        """
+        started = sees and not self.seeing
+        if started:
+            self.started = correlation_id
+        elif not sees:
+            self.started = None
+        self.seeing = sees
+        return started
+
+    def take(self) -> str | None:
+        """The run's first Correlation ID, for its first cast; None after."""
+        taken, self.started = self.started, None
+        return taken
+
+
+def _sight(observation: Observation) -> InSightPayload:
+    return {"mobs": len(observation.mobs), "frame_at": observation.captured_at}
+
+
+def _reach(
+    choice: Choice, where: Placement, observation: Observation
+) -> InReachPayload:
+    return {
+        "attack": choice.attack.skill.name,
+        "mob_count": len(choice.mobs),
+        "frame_at": observation.captured_at,
+        **_anchor(where, observation.frame.origin),
+    }
 
 
 def _client_box(mob: Sequence[int]) -> ClientBox:

@@ -100,7 +100,8 @@ A **Bot-level** Provider serves it.
 - The Bot builds it in `child_init`, with `data.providers.add(ProviderClass, **values)`, which sets it up at once.
   Assembly never builds one: it skips those built, and refuses a Bot whose DecisionMakers read a key of one its Bot did not build.
 - `Bot.child_init` builds the first, `WindowProvider`, which serves `HANDLE` (`botting.core`).
-  `MapleBot.child_init` adds MapleStory's, in the order it always found them: the screen readers, the map, the character, the map's mobs, the client's frame and chat keys, then the profile's movement stats (`ProfileProvider`).
+  `MapleBot.child_init` adds MapleStory's, in the order it always found them: the screen readers, the map, the character, the map's mobs, the client's chat keys, then the profile's movement stats (`ProfileProvider`).
+  The frame is not Bot-level: `PerceptionProvider` serves it, with `OBSERVATION`, `POSITION` and `ON_SCREEN_POSITION`, from one Observation per frame (#706), and assembly builds it for any DecisionMaker that reads one of them.
 - A key a Bot-level Provider serves is read like any other: declare it in `reads`.
 - A value the Bot changes while it runs is a Bot-level key too: `RepliesProvider` serves `REPLIES_ON`, and `Bot.replies` switches it, which refreshes the key for every reader. Never a `BotData` static read by name.
 
@@ -109,6 +110,8 @@ A **Bot-level** Provider serves it.
 - `self.read(KEY)` returns the key's value, typed, refreshed first when its threshold has passed.
   The key must be in `reads`, or it raises `KeyNotDeclared`.
 - `self.refresh(KEY)` reads the value now, whatever its threshold: for a decision that must see the client as it is, such as a fresh `FRAME`.
+  `refresh(FRAME)` waits for an Observation of a frame captured after the call; a plain `read(FRAME)` is the latest Observation's, which perception keeps fresh by itself.
+- What is on the client (mobs, the Camera, our box, the play area, whether we are on a rope) is the Observation's: read `OBSERVATION`, never run a detection model in a DecisionMaker.
 - `self.peek(KEY)` returns the last known value without refreshing it, or None when there is none.
   The key must be in `reads` or `observes`.
   A key that is only observed never causes its Provider to be built, so `peek` is for a DecisionMaker that watches what others read, such as a state snapshot.
@@ -271,7 +274,7 @@ class CheckStillInMap(DecisionMaker):
 What each part shows:
 
 1. **It reads only keys, all declared.**
-   The minimap's reader, the map and the frame are Bot-level keys; nothing else on `BotData` is read.
+   The minimap's reader and the map are Bot-level keys, and the frame is the latest Observation's; nothing else on `BotData` is read.
    Declaring `MinimapRecovery`'s keys is what builds `MinimapProvider`: there is no flag to check first.
 2. **Its logic is helpers it holds.**
    The recovery is `MinimapRecovery`, the reactions are `Reactions`.
@@ -284,9 +287,9 @@ What each part shows:
 4. **`__init__` only builds; `setup()` reads.**
    `setup()` reads `WORLD_MAP` for the map's name, and refuses the start when there is no minimap reader.
 5. **What must be fresh is refreshed.**
-   Each check reads `self.refresh(FRAME)`, not the cached frame.
+   Each check reads `self.refresh(FRAME)`: an Observation of a frame captured after the call, not the latest one.
 6. **Its tests run on real keys** (`tests/test_maple/test_minimap_consumers.py`).
-   They build the Bot-level Providers as `MapleBot.child_init` builds them, with a client that shows the frame the test sets, so the check runs with no game client.
+   They build the Bot-level Providers as `MapleBot.child_init` builds them, and the real perception, with a client that shows the frame the test sets, so the check runs with no game client.
 
 ## Testing one
 

@@ -7,7 +7,7 @@ from botting.core import Key, Provider, StartupRefused
 from botting.screen import Reading
 from maple.screen.chat import ChatLine, ChatReader
 
-from .client import FRAME
+from .perception import FRAME
 from .screen_readers import CHAT_READER
 
 

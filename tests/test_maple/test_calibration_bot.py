@@ -19,7 +19,7 @@ from maple.decision_makers.providers import (
     DestinationProvider,
     HuntingAreaProvider,
     MinimapProvider,
-    OnScreenPositionProvider,
+    PerceptionProvider,
 )
 from maple.model.characters import MAPPING, Swordsman
 from maple.screen import client
@@ -106,7 +106,7 @@ def test_its_trial_runner_assembles_with_the_destination_and_no_chat(
     built = [type(p) for p in bot.providers]
     assert built.index(MinimapProvider) < built.index(DestinationProvider)
     assert ChatProvider not in built
-    assert OnScreenPositionProvider not in built
+    assert built.index(PerceptionProvider) < built.index(MinimapProvider)
     assert {HuntingAreaProvider, AttacksProvider} <= set(built)
     data = bot.data
     assert data is not None

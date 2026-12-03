@@ -32,8 +32,8 @@ from maple.decision_makers.providers import (
     DestinationProvider,
     MapProvider,
     MinimapProvider,
-    OnScreenPositionProvider,
     PathingProvider,
+    PerceptionProvider,
 )
 from maple.decision_makers.providers.pathing import PlannedPath
 from maple.decision_makers.recovery import MovementRecovery
@@ -291,7 +291,7 @@ def test_state_snapshot_reads_the_cache_without_updating() -> None:
     )
     data.provide(
         ON_SCREEN_POSITION,
-        object.__new__(OnScreenPositionProvider),
+        object.__new__(PerceptionProvider),
         lambda: calls.append("screen") or (0, 0, 2, 2),
     )
     calls.clear()

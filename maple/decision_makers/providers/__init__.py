@@ -6,9 +6,8 @@ Provider (ADR 0004; `docs/agents/decision-makers.md`).
 start, and the Bot builds them there (`Providers.add`), before any
 DecisionMaker:
 
-- `client`: what the client shows (`FRAME`) and its chat keys. The window's
-  handle, `HANDLE`, is the generic Bot's (`botting.core.window`), re-exported
-  here.
+- `client`: the client's chat keys. The window's handle, `HANDLE`, is the
+  generic Bot's (`botting.core.window`), re-exported here.
 - `screen_readers`: the screen readers, and the sprites they are built on.
 - `map`: the map's ID, its `WorldMap`, the game's physics, the position reader.
 - `mobs`: the map's mobs, as detection looks for them.
@@ -23,7 +22,12 @@ The replies switch, `REPLIES_ON`, is the generic Bot's too
 **Assembly-built Providers** are built when a DecisionMaker reads one of their
 keys:
 
-- `minimap`: the minimap's reading, and the character's virtual position.
+- `perception`: the latest Observation (`OBSERVATION`, announced with
+  `OBSERVATION_READY`), made from each new frame in a worker thread, and the
+  frame (`FRAME`) and the character's box on screen (`ON_SCREEN_POSITION`)
+  served from it (#706).
+- `minimap`: the minimap's reading, and the character's virtual position,
+  from the latest Observation.
 - `destination`: where the rotation heads next, and the platform it is on,
   from the destination source the profile's `rotation` names (`sources/`).
   `DESTINATION` is steerable: a DecisionMaker claims it to send the character
@@ -31,7 +35,6 @@ keys:
   `following`).
 - `pathing`: the Path to `DESTINATION`, its Movement Plan, and what the plan is
   compiled with at dispatch.
-- `on_screen`: where the character is on screen, as a box on the client.
 - `buffs`: the profile's buffs, as their icons show them.
 - `menus`: the ability menu, with the speed and jump it shows, and the
   inventory menu.
@@ -52,7 +55,7 @@ from .attacks import ATTACKS, FACING, Attack, AttacksProvider, Facing
 from .buffs import BUFFS_READING, BuffsProvider
 from .character import BUFF_NAMES, CHARACTER, CharacterProvider
 from .chat import CHAT_LINES, CHAT_SHOWN, ChatProvider
-from .client import CHAT_KEYS, FRAME, ClientProvider
+from .client import CHAT_KEYS, ClientProvider
 from .destination import (
     DESTINATION,
     DESTINATION_PLATFORM,
@@ -97,7 +100,6 @@ from .minimap import (
     position_or_unsure,
 )
 from .mobs import MOBS, MobsProvider
-from .on_screen import ON_SCREEN_POSITION, OnScreenPositionProvider
 from .other_players import OTHER_PLAYERS, OtherPlayers, OtherPlayersProvider
 from .pathing import (
     ACTION_DURATION,
@@ -109,6 +111,13 @@ from .pathing import (
     PathingProvider,
     actionable,
     pathing,
+)
+from .perception import (
+    FRAME,
+    OBSERVATION,
+    OBSERVATION_READY,
+    ON_SCREEN_POSITION,
+    PerceptionProvider,
 )
 from .profile import (
     CALIBRATION,
@@ -171,6 +180,8 @@ __all__ = [
     "MOBS",
     "MOVEMENTS",
     "MOVEMENT_HANDLER",
+    "OBSERVATION",
+    "OBSERVATION_READY",
     "ON_SCREEN_POSITION",
     "OTHER_PLAYERS",
     "PATH",
@@ -206,10 +217,10 @@ __all__ = [
     "MinimapRecovery",
     "MobsProvider",
     "MovementPlan",
-    "OnScreenPositionProvider",
     "OtherPlayers",
     "OtherPlayersProvider",
     "PathingProvider",
+    "PerceptionProvider",
     "PositionReader",
     "PresenceCounter",
     "ProfileProvider",

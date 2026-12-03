@@ -72,11 +72,14 @@ class ManagedAttribute:
         error_handler: Callable[..., Any] | None = None,
         max_retries: int = 1,
         clock: Clock = time.monotonic,
+        follows: str | None = None,
         **metadata_kwargs: Any,
     ) -> None:
         """
         :param clock: What the threshold and the metadata's timestamps are
             measured on. The real monotonic clock unless a test injects its own.
+        :param follows: The attribute this one is derived from: each new value
+            of it makes this one stale, so its next read updates it.
         """
         self.name = name
         self.clock = clock
@@ -86,6 +89,10 @@ class ManagedAttribute:
         self.threshold = threshold
         self.error_handler = error_handler
         self.max_retries = max_retries
+        self.follows = follows
+        #: Whether the attribute it follows has a value this one was not
+        #: derived from: the next read updates it, whatever its threshold.
+        self.stale = False
 
     def get(self, owner: BotData) -> Any:
         """
@@ -94,7 +101,7 @@ class ManagedAttribute:
         """
         self.metadata.access_count += 1
         threshold = self.threshold or float("inf")
-        if self.clock() - self.metadata.last_update_time > threshold:
+        if self.stale or self.clock() - self.metadata.last_update_time > threshold:
             logger.debug("%s Updating %s due to exceeded threshold.", owner, self.name)
             self.update(owner)
         return self.value
@@ -111,9 +118,11 @@ class ManagedAttribute:
         Refreshes the value by calling the update function. Tracks metadata
         such as update count, timing, validity, and value changes.
         Falls back to the error handler if the update function raises,
-        up to max_retries attempts.
+        up to max_retries attempts. Every attribute that follows this one is
+        stale afterwards.
         """
         self._update_with_retry(owner, retries_left=self.max_retries)
+        owner._changed(self.name)  # pyright: ignore[reportPrivateUsage] - its owner's bookkeeping
 
     def _update_with_retry(self, owner: BotData, retries_left: int) -> None:
         try:
@@ -133,6 +142,7 @@ class ManagedAttribute:
         """
         started = self.clock()
         value = self.update_function()
+        self.stale = False
         self.metadata.update_count += 1
         self.metadata.last_update_time = self.clock()
 
@@ -203,6 +213,7 @@ class BotData:
             "_clock",
             "_owned",
             "_claims",
+            "_followers",
             "providers",
         }
     )
@@ -220,6 +231,8 @@ class BotData:
         self._owned: dict[str, tuple[Key[Any], Provider]] = {}
         #: Each claimed key's name, to its Claim and what its release puts back.
         self._claims: dict[str, _Held] = {}
+        #: Each attribute's name, to the names of the attributes that follow it.
+        self._followers: dict[str, list[str]] = {}
         #: The Bot's Providers, attached by `Providers` when the Bot makes them.
         #: None for data no Bot has.
         self.providers: Providers | None = None
@@ -256,6 +269,7 @@ class BotData:
         if name in self._managed:
             self._refuse_claimed(name)
             self._managed[name].set(value)
+            self._changed(name)
         elif name in self._static:
             self._static[name] = value
         else:
@@ -372,15 +386,21 @@ class BotData:
         initial_value: Any = None,
         error_handler: Callable[[], Any] | None = None,
         max_retries: int = 1,
+        follows: Key[Any] | None = None,
     ) -> None:
         """
         Register `key`'s value, produced by `provider`: a managed attribute under
         the key's name, with today's thresholds, error handler and history. Like
         `create_attribute`, it is refreshed at once when no initial value is given.
 
+        A key that `follows` another is derived from it: each new value of the
+        key it follows makes it stale, so its next read updates it, and a
+        `refresh` of it refreshes the key it follows first. Given an initial
+        value, it is stale from the start.
+
         Called through `Provider.register`, in the Provider's `setup()`.
         :raises ValueError: `provider` is not the key's Provider, or already
-            registered it.
+            registered it, or `follows` is not registered yet.
         :raises StartupRefused: the key's name is already taken by another
             attribute.
         """
@@ -397,7 +417,12 @@ class BotData:
                 f"{provider} registers {key!r}, but {self} already holds an "
                 f"attribute named {name!r}: rename the key or the attribute."
             )
-        self._managed[key.name] = ManagedAttribute(
+        if follows is not None and not self.is_provided(follows):
+            raise ValueError(
+                f"{provider} registered {key.name!r} following {follows.name!r}, "
+                "which is not registered yet."
+            )
+        managed = ManagedAttribute(
             name=key.name,
             update_function=update_function,
             threshold=threshold,
@@ -405,8 +430,13 @@ class BotData:
             error_handler=error_handler,
             max_retries=max_retries,
             clock=self._clock,
+            follows=None if follows is None else follows.name,
         )
+        self._managed[key.name] = managed
         self._owned[name] = (key, provider)
+        if follows is not None:
+            self._followers.setdefault(follows.name, []).append(name)
+            managed.stale = initial_value is not None
         if initial_value is None:
             self.update_attribute(key.name)
 
@@ -427,12 +457,25 @@ class BotData:
     def refresh[T](self, key: Key[T]) -> T:
         """
         `key`'s value, read now whatever its threshold, as `update_attribute`
-        reads an attribute.
+        reads an attribute. A key that follows another is updated once the key
+        it follows is refreshed.
         :raises LookupError: no Provider has registered `key`.
         """
         self._refuse_unprovided(key)
-        self.update_attribute(key.name)
+        self._refresh(key.name)
         return self.read(key)
+
+    def _refresh(self, name: str) -> None:
+        """Update `name`, after the attribute it follows, if any, is refreshed."""
+        follows = self._managed[name].follows
+        if follows is not None:
+            self._refresh(follows)
+        self.update_attribute(name)
+
+    def _changed(self, name: str) -> None:
+        """`name` has a new value: every attribute that follows it is stale."""
+        for follower in self._followers.get(name, ()):
+            self._managed[follower].stale = True
 
     def peek[T](self, key: Key[T]) -> T | None:
         """
@@ -457,13 +500,17 @@ class BotData:
     def store[T](self, key: Key[T], value: T) -> None:
         """
         Set `key`'s value without running its update. Called through
-        `Provider.store`.
+        `Provider.store`. A key that follows another is current once stored:
+        its next read does not update it again.
         :raises LookupError: no Provider has registered `key`.
         :raises ClaimHeld: `key` is claimed: its holder's source serves it.
         """
         self._refuse_unprovided(key)
         self._refuse_claimed(key.name)
-        self._managed[key.name].set(value)
+        managed = self._managed[key.name]
+        managed.set(value)
+        managed.stale = False
+        self._changed(key.name)
 
     # --- Claims -------------------------------------------------------------------
 

@@ -50,7 +50,7 @@ samples read while an Action was in flight, and its outcome. Read it with
 (`speed_multiplier`, `jump_multiplier`) and its `calibration` constants, as
 `CalibrationBot` takes them. Its one DecisionMaker, `PlaygroundRunner`, is
 `TrialRunner`'s plumbing with targets that come from this window: it reads
-the position as `MinimapProvider` does (`PositionReader`, `PositionFusion`),
+the position off the latest Observation, as `MinimapProvider` does,
 plans as `PathingProvider` does, on the map's `MovementHandler` (the
 `FootholdGraph`, `path_into_movements`), judges each target with the
 `TrialDriver` (one Trial per target: its arrival, oscillation and stuck rules),
@@ -185,18 +185,14 @@ from maple.calibration.driver import COARSE_SLACK
 from maple.calibration.records import CycleRecord, TrialResult
 from maple.decision_makers.providers import (
     CALIBRATION,
-    FRAME,
     GAME_PHYSICS,
     HANDLE,
-    MINIMAP_READER,
-    POSITION_FUSION,
+    OBSERVATION,
     PROFILE_JUMP_MULTIPLIER,
     PROFILE_SPEED_MULTIPLIER,
     SKILLS,
     WORLD_MAP,
-    MinimapProvider,
     MovementPlan,
-    PositionReader,
     actionable,
 )
 from maple.decision_makers.providers.pathing import plan_path
@@ -214,7 +210,7 @@ from maple.model.navigation import FootholdGraph, FootholdGraphs
 from maple.model.navigation import Path as GraphPath
 from maple.model.navigation.foothold_graph import PLACE_TOLERANCE
 from maple.model.world import Platform, WorldMap
-from maple.screen.minimap import MINIMAP, MinimapReader, MinimapState, MinimapView
+from maple.screen.minimap import MINIMAP, MinimapReader, MinimapState
 from maple.screen.position import PositionSource, VirtualPosition
 from maple.screen.sprites import StartupRefused
 
@@ -688,8 +684,8 @@ class PlaygroundRunner(DecisionMaker):
     It builds neither `MinimapProvider`, whose setup shows the minimap and
     whose position has an error handler that sends input, nor
     `PathingProvider`, which plans from that position to `DESTINATION`. It
-    reads its own position off the Bot-level readers (`_quiet_position`: a
-    read that fails is `UNSURE`), and plans its own Path to its own target on
+    takes its position off the latest Observation (`_quiet_position`: a
+    read that failed is `UNSURE`), and plans its own Path to its own target on
     the map's `MovementHandler` with `plan_path`, as `PathingProvider` plans
     one. Every end of a target releases every key (`release_every_key`), and
     so does the end of its loop.
@@ -700,17 +696,11 @@ class PlaygroundRunner(DecisionMaker):
         HANDLE,
         SKILLS,
         WORLD_MAP,
-        FRAME,
-        MINIMAP_READER,
-        POSITION_FUSION,
+        OBSERVATION,
         *HEADER_READS,
     )
 
     _throttle = TrialRunner._throttle
-
-    #: Seconds a minimap reading is used before a position read reads it
-    #: again, as `MinimapProvider` serves it.
-    MINIMAP_REFRESH = MinimapProvider.REFRESH
 
     def __init__(
         self,
@@ -767,16 +757,6 @@ class PlaygroundRunner(DecisionMaker):
         self._writer = writer
         self._record = str(getattr(writer, "path", ""))
         world_map = self._world_map()
-        self._minimap_reading: Reading[MinimapView] | None = None
-        self._minimap_read_at = float("-inf")
-        self._position_reader = PositionReader(
-            self,
-            self.emit,
-            fusion=lambda: self.read(POSITION_FUSION),
-            minimap=self._read_minimap,
-            frame=lambda: self.read(FRAME),
-        )
-        self._read_minimap()
         self._position: Reading[VirtualPosition] = Reading.unsure(0.0, "not read yet")
         self._graphs: dict[bool, FootholdGraphs] = {}
         self._path_read_at: float | None = None
@@ -802,29 +782,15 @@ class PlaygroundRunner(DecisionMaker):
 
     # --- what it reads -------------------------------------------------------------
 
-    def _read_minimap(self) -> Reading[MinimapView]:
-        """
-        The minimap's reading of the current frame, read again once it is
-        older than `MINIMAP_REFRESH`, as `MinimapProvider` serves it.
-        """
-        reading = self._minimap_reading
-        if (
-            reading is None
-            or time.monotonic() - self._minimap_read_at > self.MINIMAP_REFRESH
-        ):
-            reader = self.read(MINIMAP_READER)
-            assert reader is not None, "a MapleBot always has a minimap reader"
-            reading = reader.read(self.read(FRAME))
-            self._minimap_reading = reading
-            self._minimap_read_at = time.monotonic()
-        return reading
-
     def _quiet_position(self) -> Reading[VirtualPosition]:
-        """The position, read now (`PositionReader`); a read that raises is `UNSURE`."""
-        try:
-            return self._position_reader()
-        except ValueError as error:
-            return Reading.unsure(time.monotonic(), str(error))
+        """
+        The latest Observation's position (#706); a read that failed is
+        `UNSURE`, and goes to no error handler.
+        """
+        observation = self.read(OBSERVATION)
+        if observation.position_failure is not None:
+            return Reading.unsure(time.monotonic(), observation.position_failure)
+        return observation.position
 
     def _reachable(self, position: Point | None) -> tuple[Platform, ...] | str:
         """The platforms reachable from `position`, or why that isn't known."""

@@ -53,9 +53,9 @@ from maple.model.world.hunting_area import (
 )
 from maple.telemetry_events import ROTATION_AREA_SET, AreaSetPayload
 
-from .client import FRAME
 from .map import WORLD_MAP
 from .other_players import ANOTHER, OTHER_PLAYERS, OtherPlayers
+from .perception import FRAME
 from .screen_readers import MINIMAP_READER
 
 logger = logging.getLogger(f"{PARENT_LOG}.{__name__}")

@@ -9,6 +9,7 @@ would be copied as if it were the client: `Frame.ok` is what tells them apart.
 """
 
 import logging
+import threading
 import time
 from _ctypes import COMError  # what comtypes, under dxcam, raises on a DXGI failure
 from collections.abc import Callable
@@ -79,13 +80,22 @@ class FrameSource:
         self._camera_factory = camera_factory
         self._camera: Camera | None = None
         self._last: tuple[int, Rect, Frame] | None = None
+        #: One copy at a time: the Engine's perception threads, one per Bot,
+        #: and its event loop share this source (#706).
+        self._lock = threading.Lock()
 
     def grab(self, handle: int) -> Frame:
         """
         The client area of `handle`, read from `GetClientRect` and
         `ClientToScreen`. Never raises because of what is on screen: a copy that
-        can't be trusted comes back with `ok=False` and a reason.
+        can't be trusted comes back with `ok=False` and a reason. Safe to call
+        from several threads: one copy is made at a time.
         """
+        with self._lock:
+            return self._grab(handle)
+
+    def _grab(self, handle: int) -> Frame:
+        """`grab`, its lock held."""
         try:
             foreground_before = _win32.foreground_window()
             rect = _win32.client_rect_on_screen(handle)

@@ -7,7 +7,7 @@ from botting.core import Key, Provider, StartupRefused
 from botting.screen import Reading
 from maple.screen.status_bar import StatusBar, StatusBarReader
 
-from .client import FRAME
+from .perception import FRAME
 from .screen_readers import STATUS_BAR_READER
 
 
