@@ -40,7 +40,7 @@ from maple.decision_makers.providers.sources.hunting_area import (
     spots,
 )
 from maple.model.characters.reach import Reach, armed
-from maple.model.world import HuntingArea, MinimapTransform, Stretch, WorldMap
+from maple.model.world import HuntingArea, MinimapTransform, MobBody, Stretch, WorldMap
 from maple.model.world.hunting_area import on_stretches
 from maple.screen.position import Camera, PositionSource, VirtualPosition
 from maple.telemetry_events import (
@@ -794,6 +794,31 @@ def test_the_best_spot_still_picks_a_lone_mob_when_no_group_exists() -> None:
 
     # From 552.5, the reach facing right is centred on it: the nearer side.
     assert found == ((552.5, 0.0), 1)
+
+
+def test_a_bubbling_standing_anywhere_on_a_stretch_of_test1_is_reached_from_a_spot_tried() -> (
+    None
+):
+    """
+    #703: in the run's frames, placed through the Camera read on each, a
+    standing Bubbling's detected feet sit on its platform's line (median 0.4
+    virtual px), as our character's do (0.3): the detection compares like with
+    like, and a mob standing on a stretch, from its end to its end, is reached
+    from one of the spots `best_spot` tries, at the run's scale.
+    """
+    bubbling = MobBody(-31, -66, 26, 0)
+    run_scale = (1920 / 1366, 1080 / 768)
+    for stretch in TEST1.stretches(SUBWAY):
+        steps = math.floor((stretch.right - stretch.left) / 8)
+        for x in [stretch.left + 8 * i for i in range(steps + 1)] + [stretch.right]:
+            y = stretch.y_at(x)
+            assert y is not None
+            mob = bubbling.at((x, y, x, y), (1.0, 1.0))
+
+            found = best_spot((stretch,), [mob], RUN_ATTACKS, None, scale=run_scale)
+
+            assert found is not None, (x, y)
+            assert found[0][1] == y
 
 
 def test_the_spots_tried_are_under_the_mob_and_where_each_reach_is_centred_on_it() -> (

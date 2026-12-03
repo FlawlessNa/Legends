@@ -26,9 +26,12 @@ def take_screenshot(
     :param dimensions: Coord. within the window -relative to window position,
      or within screen if no window- to be recorded.
      Dictionary must have top, left, right, bottom keys.
-    :return: a numpy array representing the image captured.
+    :return: a numpy array representing the image captured. A window's whole
+     client skips its title bar and border (`CLIENT_*_MARGIN_PX`); the
+     screen's starts at its top left, since the desktop has neither (#703).
     """
-    if not handle:
+    desktop = not handle
+    if desktop:
         handle = win32gui.GetDesktopWindow()
 
     if dimensions:
@@ -37,13 +40,15 @@ def take_screenshot(
         right = dimensions["right"]
         bottom = dimensions["bottom"]
     else:
-        # Offsetting by 30 pixel to remove titlebar from screenshots
         assert handle is not None, "A handle is needed when no dimensions are given."
         left, top, right, bottom = win32gui.GetClientRect(handle)
-        left += CLIENT_HORIZONTAL_MARGIN_PX
-        right += CLIENT_HORIZONTAL_MARGIN_PX
-        top += CLIENT_VERTICAL_MARGIN_PX
-        bottom += CLIENT_VERTICAL_MARGIN_PX
+        if not desktop:
+            # A window's device context starts at its frame: skip the title
+            # bar and border to reach the client.
+            left += CLIENT_HORIZONTAL_MARGIN_PX
+            right += CLIENT_HORIZONTAL_MARGIN_PX
+            top += CLIENT_VERTICAL_MARGIN_PX
+            bottom += CLIENT_VERTICAL_MARGIN_PX
 
     width = int(right - left)
     height = int(bottom - top)
