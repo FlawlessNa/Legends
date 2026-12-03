@@ -211,7 +211,8 @@ DEFAULT_CUT: Final = 1.0
 LOOP_PERIOD: Final = 0.1
 #: `AsyncTaskManager._throttle`, Main Process's sleep before each queue read:
 HANDOFF_THROTTLE: Final = 0.1
-#: The ``current_frame`` refresh threshold, `ClientProvider.FRAME_REFRESH`:
+#: The ``current_frame`` refresh threshold Trials ran with before #706
+#: (`ClientProvider.FRAME_REFRESH`); since, the frame is the latest Observation's:
 FRAME_CACHE: Final = 0.1
 #: `Physics.img` walkSpeed, when the header carries no physics.
 DEFAULT_WALK_SPEED: Final = 125.0
@@ -1876,9 +1877,10 @@ def _render_where(run: Run) -> list[str]:
         f"Code, not configuration. Hand-off median: {med(handoff):.0f} ms."
     )
     out.append(
-        f"- **The frame cache**: `current_frame` is re-grabbed only when older than "
-        f"{FRAME_CACHE} s (`ClientProvider.FRAME_REFRESH`), so a cycle can plan on a sample's frame "
-        "from before the Action finished (the stale-frame count above)."
+        f"- **The frame cache**: before #706, `current_frame` was re-grabbed only when older "
+        f"than {FRAME_CACHE} s (`ClientProvider.FRAME_REFRESH`), so a cycle could plan on a "
+        "sample's frame from before the Action finished (the stale-frame count above). "
+        "Since #706 a sample is the next Observation's, as soon as it is made."
     )
     out.append(
         "- **The Continuation across the cut** (#519, `movement_mechanics_v2`): a cut "

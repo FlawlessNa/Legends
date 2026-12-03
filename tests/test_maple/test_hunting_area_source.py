@@ -21,17 +21,22 @@ import pytest
 
 from botting.core import BotData, StartupRefused
 from botting.screen import Frame, Reading
+from maple.decision_makers.mob_detection import (
+    mob_boxes_in_virtual_px,
+    mobs_in_virtual_px,
+)
+from maple.decision_makers.perception import Observation, SeenMob
 from maple.decision_makers.providers import (
     AREA_PRESENCE,
     AREA_STRETCHES,
     DESTINATION,
+    OBSERVATION,
     POSITION,
     AreaPresence,
     Attack,
     DestinationProvider,
 )
 from maple.decision_makers.providers.hunting_area import NEAR, NOBODY, free_share
-from maple.decision_makers.providers.sources import hunting_area as module
 from maple.decision_makers.providers.sources.hunting_area import (
     HuntingAreaSource,
     best_spot,
@@ -47,7 +52,7 @@ from maple.telemetry_events import (
     MOVEMENT_TARGET_REACHED,
     ROTATION_DESTINATION_PICKED,
 )
-from tests.test_maple.serving import attack, destination, override
+from tests.test_maple.serving import attack, destination, observed, override
 from tests.test_maple.test_hunting_area import chain, fixture_map, platform
 from tests.test_maple.test_reach import CATALOGUE, POWER_STRIKE, SLASH_BLAST, SWORD
 
@@ -123,8 +128,10 @@ class Scene:
             feet, and how tall.
         """
         self.here = here
-        self.camera = camera
-        self.mobs = list(mobs)
+        self._camera = camera
+        self._mobs = list(mobs)
+        #: The mobs' boxes on the client, when a test gives them outright.
+        self._boxes: list[tuple[int, int, int, int]] | None = None
         self.body = body
         self.clock = Clock()
         self.looks = 0
@@ -136,14 +143,13 @@ class Scene:
                 (event_type, payload)
             ),
         )
-        monkeypatch.setattr(module, "get_mobs_positions_in_img", self._detect)
-        image = Frame(np.zeros((600, 1000, 3), np.uint8), CLIENT, 0.0, True, True)
+        self.image = Frame(np.zeros((600, 1000, 3), np.uint8), CLIENT, 0.0, True, True)
         self.provider = destination(
             world,
             self._position,
             data=BotData("T", clock=self.clock),
-            frame=lambda: image,
-            position_fusion=self,  # its `camera`
+            frame=lambda: self.image,
+            observe=lambda _: self._observation(),
             handle=1,
             rotation="hunting_area",
             area=area,
@@ -154,6 +160,14 @@ class Scene:
         source = self.provider.source
         assert isinstance(source, HuntingAreaSource)
         self.source = source
+        look = source._look  # pyright: ignore[reportPrivateUsage]
+
+        def counted(now: float, others: Sequence[Point]) -> Any:  # noqa: ANN401 - a Look
+            found = look(now, others)
+            self.looks += found.sighted
+            return found
+
+        monkeypatch.setattr(source, "_look", counted)
 
     # --- what the Provider reads ---
 
@@ -162,11 +176,28 @@ class Scene:
             return Reading.unsure(0.0, "not placed")
         return Reading.read(VirtualPosition(*self.here, PositionSource.FUSED), 0.0)
 
-    def _detect(self, *args: object, **kwargs: object) -> list[tuple[int, ...]]:
+    def _observation(self) -> Observation:
+        """The latest Observation: the Camera, and the mobs on screen through it."""
+        camera = self._camera
+        boxes = self._boxes if self._boxes is not None else self._detect()
+        mobs = ()
+        if camera is not None:
+            mobs = tuple(
+                SeenMob(box, virtual, feet)
+                for box, virtual, feet in zip(
+                    boxes,
+                    mob_boxes_in_virtual_px(list(boxes), CLIENT, camera),
+                    mobs_in_virtual_px(list(boxes), CLIENT, camera),
+                    strict=True,
+                )
+            )
+        return observed(self.image, camera=camera, mobs=mobs)
+
+    def _detect(self) -> list[tuple[int, int, int, int]]:
         """The mobs on screen, as boxes on the client, through the Camera."""
-        self.looks += 1
-        camera = self.camera
-        assert camera is not None, "no look finds mobs without a Camera"
+        camera = self._camera
+        if camera is None:
+            return []
         half, height = self.body
         return [
             (
@@ -175,8 +206,39 @@ class Scene:
                 round(x - camera.x) + half,
                 round(y - camera.y),
             )
-            for x, y in self.mobs
+            for x, y in self._mobs
         ]
+
+    def _observe_again(self) -> None:
+        if hasattr(self, "provider"):
+            override(self.provider.data, OBSERVATION, value=self._observation())
+
+    @property
+    def camera(self) -> Camera | None:
+        return self._camera
+
+    @camera.setter
+    def camera(self, camera: Camera | None) -> None:
+        self._camera = camera
+        self._observe_again()
+
+    @property
+    def mobs(self) -> list[Point]:
+        return self._mobs
+
+    @mobs.setter
+    def mobs(self, mobs: Sequence[Point]) -> None:
+        self._mobs = list(mobs)
+        self._observe_again()
+
+    @property
+    def boxes(self) -> list[tuple[int, int, int, int]] | None:
+        return self._boxes
+
+    @boxes.setter
+    def boxes(self, boxes: list[tuple[int, int, int, int]]) -> None:
+        self._boxes = boxes
+        self._observe_again()
 
     # --- changing it ---
 
@@ -506,7 +568,7 @@ def test_a_mob_is_reached_by_one_client_px_at_the_frames_scale(
         """
         found = scene(camera=Camera(0, -150, 1.0, 2.0, (500, 300)))
         boxes = [(390, 260, 410, 300), (right_mob_left, 260, right_mob_left + 40, 300)]
-        monkeypatch.setattr(module, "get_mobs_positions_in_img", lambda *_: boxes)
+        found.boxes = boxes
         found.next()
         return found.picked()[-1]["why"]
 

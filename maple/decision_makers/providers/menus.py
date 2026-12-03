@@ -26,7 +26,7 @@ from maple.actions import ensure_ability_menu_displayed, ensure_equipment_menu_d
 from maple.model.interface import AbilityMenu, InventoryMenu
 from maple.screen.equipment import load_equipment_reader
 
-from .client import FRAME
+from .perception import FRAME
 
 
 class AbilityMenuProvider(Provider):

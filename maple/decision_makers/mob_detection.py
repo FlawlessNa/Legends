@@ -1,7 +1,7 @@
 """
-Mobs on screen: how many, and where. Plain functions, which `MobsHitting`,
-the rotation's sources and `CheckMobsStillSpawn` call; they were
-`MobsHittingMixin`'s methods. Which attack reaches them is
+Mobs on screen: where. Plain functions, which perception calls once per frame
+(`perception.perceive`, #706); every DecisionMaker takes the Observation's
+mobs. They were `MobsHittingMixin`'s methods. Which attack reaches them is
 `attack_choice`'s.
 """
 
@@ -14,23 +14,6 @@ from botting.models_abstractions import BaseMob
 from maple.model.world import MobBody
 from maple.screen.position import Camera
 from maple.screen.position.camera import play_area_size
-
-
-def mob_count_in_img(
-    img: np.ndarray,
-    mobs: Sequence[BaseMob],
-    handle: int,
-    **kwargs: Any,  # noqa: ANN401
-) -> int:
-    """
-    Given an image of arbitrary size, return the mob count of a specific mob found
-    within that image.
-    :param img: Image based on current character position and skill range.
-    :param mobs: The mobs to look for.
-    :param handle: The client the image is of.
-    :return: Total number of mobs detected in the image
-    """
-    return sum([mob.get_mob_count(img, handle, **kwargs) for mob in mobs])
 
 
 def get_mobs_positions_in_img(

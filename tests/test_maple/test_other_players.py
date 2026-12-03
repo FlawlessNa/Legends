@@ -16,7 +16,6 @@ from botting.screen import Reading, Status
 from botting.utilities import Box
 from maple.decision_makers.providers import (
     OTHER_PLAYERS,
-    MapProvider,
     OtherPlayers,
     OtherPlayersProvider,
 )
@@ -80,16 +79,17 @@ def built(
         data=BotData("Bot", clock=clock or Clock()),
         frames=lambda: object(),
         minimap=reader,
+        world_map=world,
     )
-    served.providers.add(MapProvider, map_id=world.id, world_map=world)
     served.providers.build([OtherPlayersProvider])
     return served
 
 
 def test_building_the_provider_reads_no_frame(monkeypatch: pytest.MonkeyPatch) -> None:
     reader = Reader(Reading.read(view(), 1.0))
-    served = serve(monkeypatch, frames=lambda: object(), minimap=reader)
-    served.providers.add(MapProvider, map_id=WORLD.id, world_map=WORLD)
+    served = serve(
+        monkeypatch, frames=lambda: object(), minimap=reader, world_map=WORLD
+    )
     grabs = served.client.grabs
 
     served.providers.build([OtherPlayersProvider])

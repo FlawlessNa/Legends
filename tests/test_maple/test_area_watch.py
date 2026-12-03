@@ -35,8 +35,8 @@ from maple.decision_makers.providers import (
     FRAME,
     HANDLE,
     AreaPresence,
-    ClientProvider,
     HuntingAreaProvider,
+    PerceptionProvider,
 )
 from maple.telemetry_events import (
     AREA_PLAYER_LEFT,
@@ -87,7 +87,7 @@ class _Bot:
             threshold=1e-9,  # read afresh each time
         )
         frame = Frame(PIXELS, (6, 4), 0.0, True, True)
-        data.provide(FRAME, object.__new__(ClientProvider), lambda: frame)
+        data.provide(FRAME, object.__new__(PerceptionProvider), lambda: frame)
         data.provide(HANDLE, object.__new__(WindowProvider), lambda: HANDLE_VALUE)
         self.data = data
         self.pipe = Mock()

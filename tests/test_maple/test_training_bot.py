@@ -65,9 +65,9 @@ from maple.decision_makers.providers import (
     MapProvider,
     MinimapProvider,
     MobsProvider,
-    OnScreenPositionProvider,
     OtherPlayersProvider,
     PathingProvider,
+    PerceptionProvider,
     ProfileProvider,
     QuickSlotsProvider,
     ScreenReadersProvider,
@@ -359,7 +359,7 @@ def test_training_bot_starts_on_the_new_readers_and_every_reader_reads(
     assert set(dms) == set(bot._decision_makers())  # pyright: ignore[reportPrivateUsage]
     # The Bot-level Providers, in `child_init`'s order, then those assembly
     # builds for what the DecisionMakers read, each after what it needs: the
-    # attacks, the minimap, once, and the on-screen position (`MobsHitting`),
+    # attacks and the Observations (`MobsHitting`), the minimap, once,
     # the destination, after what its sources read (the other players, the
     # Hunting Area and the cast's reach), and its pathing (`Rotation`), the quick slots
     # (`PetFood`), the buffs (`SoloRebuff`) and the chat (`ChatReplies`).
@@ -374,8 +374,8 @@ def test_training_bot_starts_on_the_new_readers_and_every_reader_reads(
         ClientProvider,
         ProfileProvider,
         AttacksProvider,
+        PerceptionProvider,
         MinimapProvider,
-        OnScreenPositionProvider,
         OtherPlayersProvider,
         HuntingAreaProvider,
         DestinationProvider,

@@ -140,11 +140,33 @@ A one-at-a-time gate replaces the hand-rolled per-DecisionMaker lock in Rotation
   The spec's guide covered old reading new (`legacy_name`), not new reading old.
   Those functions went with #442: the telecast reads `MOVEMENTS` and compiles through `PathingProvider`.
 - **What a mixin did as plain logic is functions** (#439): `MobsHittingMixin` is gone, and the mob counting, positions and closest-mob direction are `maple/decision_makers/mob_detection.py`, called by `MobsHitting`, the smart rotation and `CheckMobsStillSpawn` with the client's handle.
+  Amended by #706: only `perceive` calls them now, and those three take the Observation's mobs (below).
 - **`BotData` measures time on an injected monotonic clock** (#57, for `BotData` only).
   `AttributeMetadata`'s timestamps are readings of that clock, and "never" is minus infinity, so the time since an attribute that was never validly updated is infinite rather than the two thousand years `datetime.min` gave; every comparison against it is unchanged.
 - **`StartupRefused` lives in `botting/core/`** (`errors.py`), and `maple/screen/sprites.py` raises that class.
   Two exception types for the same thing would make every caller catch both.
   It moved with the Supervisor, the first engine code to refuse a start, so that no step had two.
+
+### The perception keys are served from one shared Observation (amendment, #706)
+
+This amendment starts with epic #705 (movement and combat); its later tickets extend it, and it becomes ADR 0006 if it grows past this section.
+
+- **`FRAME`, `POSITION` and `ON_SCREEN_POSITION` are served from one Observation for every DecisionMaker.**
+  `PerceptionProvider` serves `OBSERVATION`, the latest immutable Observation of one frame (`maple/decision_makers/perception.py`), and the keys DecisionMakers took from the client are derived from it: `FRAME` and `ON_SCREEN_POSITION` are its, and `MinimapProvider` serves `POSITION` and the minimap's keys from it.
+  Reading them runs no model and captures nothing; every DecisionMaker sees the same moment.
+  Before, each key refreshed on its own threshold, and each caller of the detection helpers ran the model on the frame it held: `ClientProvider.FRAME_REFRESH` and `OnScreenPositionProvider` are gone.
+- **A key can be derived from another** (`register(..., follows=KEY)`): each new value of the key it follows makes it stale, and refreshing it refreshes that key first.
+  A threshold could not say "once per Observation", and a key that reads another on every read would make the fusion's reads run once per reader.
+- **One task and one worker thread per Bot make the Observations.**
+  A Provider may define `run()`, which `Bot.start` runs beside the Supervisor until the Bot stops; perception's asks its worker for the next Observation as soon as the last is published, and announces each with `OBSERVATION_READY`.
+  The worker is a one-thread executor of the Provider's own, not `asyncio.to_thread`: the position fusion, the on-screen continuity and `PositionReader`'s timers are stateful, and one thread is what keeps them off the loop and serial, the passes a `refresh` asks for included.
+  It writes nothing to `BotData` and sends nothing.
+  Rejected: a perception process, which would pickle frames and need a second GPU context; detection on the loop, which keeps the stalls.
+- **`refresh(FRAME)` still means "a frame captured after this call".**
+  It queues a pass on the worker and blocks the loop until it is done, as a refresh of the frame always has, so a decision that refreshes after its own keypress sees its effect.
+- **A failed position read is carried, not acted on.**
+  The Observation holds why it failed; reading `POSITION` raises it on the loop, into `MinimapRecovery`, the same trigger and the same input as before.
+- **`TrialRunner` samples the next Observation's position** (`OBSERVATION_READY`) instead of reading `POSITION_FUSION` with a reader of its own.
 
 ### Claims steer shared data
 
@@ -290,6 +312,7 @@ What the skeleton leaves open, for the ticket that builds the trip:
 - **The movement playground reads and plans for itself** (`toolkit/movement_playground.py`).
   `PlaygroundRunner` builds neither `MinimapProvider`, whose setup shows the minimap and whose position's error handler sends input, nor `PathingProvider`, which plans to `DESTINATION` from that position.
   It holds a `PositionReader` with no error handler, the minimap's reading cached for `MinimapProvider.REFRESH`, and plans on the map's `MovementHandler` as `PathingProvider` does, with what it reads declared in `reads`.
+  Amended by #706: it takes the latest Observation's position instead, a failed read as `UNSURE`, and holds no reader.
   Rejected: settings that turn `MinimapProvider`'s setup and error handler off, in the production Provider, for one toolkit script.
 - **Reading a key's attribute by its name is not the bridge, and stays where it is outside the DecisionMakers**: `Bot.pause` and `MapleBot`'s start-up map check read `data.handle`, whose tests stand the handle in as a plain value.
 

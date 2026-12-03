@@ -6,7 +6,7 @@ from botting.core import Key, Provider, StartupRefused
 from botting.screen import Reading
 from maple.screen.quick_slots import QuickSlots, QuickSlotsReader
 
-from .client import FRAME
+from .perception import FRAME
 from .screen_readers import QUICK_SLOTS_READER
 
 

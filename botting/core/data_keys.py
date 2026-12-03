@@ -92,6 +92,10 @@ class Provider:
       names the settings it uses and passes the rest on.
     - `setup()` does the one-time I/O, then registers every key the Provider
       provides with `register`.
+    - `run()`, when a subclass defines it, is a task its Bot runs beside the
+      DecisionMakers, from the start barrier until the Bot ends: for a
+      Provider that produces its values on its own schedule rather than when
+      they are read (`maple`'s perception).
 
     A Provider may send Actions through `send`; they carry no Correlation ID,
     since no single decision owns them.
@@ -157,6 +161,19 @@ class Provider:
         Called once by assembly, after every Provider this one needs is set up.
         """
 
+    async def run(self) -> None:
+        """
+        What this Provider does on its own, as a task its Bot runs beside the
+        DecisionMakers until the Bot ends, which cancels it. A Provider whose
+        class does not define it runs no task (`runs`). If it raises, the Bot
+        ends, as when a DecisionMaker's loop raises.
+        """
+
+    @classmethod
+    def runs(cls) -> bool:
+        """Whether this class defines `run`, so its Bot runs it as a task."""
+        return cls.run is not Provider.run
+
     def register[T](
         self,
         key: Key[T],
@@ -165,19 +182,27 @@ class Provider:
         initial_value: T | None = None,
         error_handler: Callable[[], object] | None = None,
         max_retries: int = 1,
+        follows: Key[Any] | None = None,
     ) -> None:
         """
         Register `key`'s value, exactly as `BotData.create_attribute` registers an
         attribute: refreshed on read once `threshold` seconds have passed, with
         `error_handler` run and the update retried up to `max_retries` times when
         it raises. Refreshed at once when no `initial_value` is given.
+
+        A key that `follows` another, which this Provider needs or provides, is
+        derived from it: read again after each new value of it, and refreshed
+        after it (`BotData.provide`).
         :raises ValueError: this Provider does not provide `key`.
+        :raises KeyNotDeclared: `follows` is in neither `needs` nor `provides`.
         """
         if key not in type(self).provides:
             raise ValueError(
                 f"{self} registered {key.name!r}, which {type(self).__name__} "
                 "does not provide."
             )
+        if follows is not None:
+            self._declared(follows, "follows")
         self.data.provide(
             key,
             self,
@@ -186,6 +211,7 @@ class Provider:
             initial_value=initial_value,
             error_handler=error_handler,
             max_retries=max_retries,
+            follows=follows,
         )
 
     def read[T](self, key: Key[T]) -> T:

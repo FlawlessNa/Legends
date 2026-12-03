@@ -14,9 +14,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from botting.core import BotData, Providers, StartupRefused
+from botting.core import BotData, StartupRefused
 from botting.logging_config import bucket_for
 from botting.screen import Reading
+from maple.decision_makers import perception
 from maple.decision_makers.mobs_hitting import MobsHitting
 from maple.decision_makers.providers import (
     DESTINATION,
@@ -273,24 +274,12 @@ def test_a_wander_claim_wanders_the_platforms_whatever_the_mode() -> None:
 
 
 # --- the ladder check before a cast ------------------------------------------
+# The Observation's `on_rope`, which `MobsHitting` casts nothing on (#706).
 
 
-def _hitting(
-    world: WorldMap, at: Callable[[], Reading[VirtualPosition]]
-) -> MobsHitting:
-    """
-    A `MobsHitting` on a Bot whose map is `world` and whose position is `at`'s,
-    read once, as a Session has. `POSITION` is registered as `MinimapProvider`
-    registers it, with no minimap to show.
-    """
-    data = BotData("T")
-    providers = Providers(data, None, None, {})  # pyright: ignore[reportArgumentType] - nothing is sent
-    providers.add(MapProvider, map_id=0, world_map=world)
-    data.provide(POSITION, object.__new__(MinimapProvider), at, initial_value=at())
-    data.update_attribute(POSITION.name)
-    hitting = object.__new__(MobsHitting)
-    hitting.data = data
-    return hitting
+def _on_rope(world: WorldMap, at: Reading[VirtualPosition]) -> bool:
+    on_rope, _airborne = perception.footing(at, world)
+    return on_rope
 
 
 @pytest.mark.parametrize(
@@ -304,27 +293,15 @@ def _hitting(
 def test_no_skill_is_cast_on_a_rope_of_the_map(
     x: float, y: float, on_ladder: bool
 ) -> None:
-    hitting = _hitting(WorldMap.from_map_data(rope_grab()), lambda: _fused(x, y))
-
-    assert hitting._currently_on_ladder() is on_ladder
+    assert _on_rope(WorldMap.from_map_data(rope_grab()), _fused(x, y)) is on_ladder
 
 
 def test_an_unsure_position_is_not_on_a_ladder() -> None:
     unsure = Reading.unsure(0.0, "two characters")
-    hitting = _hitting(WorldMap.from_map_data(rope_grab()), lambda: unsure)
-
-    assert hitting._currently_on_ladder() is False
+    assert _on_rope(WorldMap.from_map_data(rope_grab()), unsure) is False
 
 
 def test_the_ladder_check_reads_no_position() -> None:
-    """The rotation reads it every cycle; a cast need not pay a camera match."""
-    reads: list[int] = []
-    hitting = _hitting(
-        WorldMap.from_map_data(rope_grab()),
-        lambda: reads.append(1) or _fused(300.0, -100.0),
-    )
-    override(hitting.data, POSITION, threshold=1e-9)
-    reads.clear()
-
-    assert hitting._currently_on_ladder() is True
-    assert reads == []
+    """The rotation reads it every cycle; a cast takes the Observation's."""
+    assert POSITION not in MobsHitting.reads
+    assert POSITION not in MobsHitting.observes

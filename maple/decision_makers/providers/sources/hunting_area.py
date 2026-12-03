@@ -3,8 +3,8 @@ The `hunting_area` destination source: every destination inside the Hunting
 Area (#571, spec section 7). Where an attack fires, else the part of the area
 seen least recently, and away from players who have settled.
 
-**The mobs it counts** are the ones found on the current frame, as boxes in
-virtual px placed through that frame's Camera (a box, not its feet: a narrow
+**The mobs it counts** are the latest Observation's (#706), as boxes in
+virtual px placed through its Camera (a box, not its feet: a narrow
 band reach at chest height would count no mob on the character's own platform),
 whose feet stand inside the rectangle (`HUNTING_AREA`). A mob is reached from a
 spot as `MobsHitting` reaches it on screen (`placed_reach`): its box overlaps
@@ -64,13 +64,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal
 
 from botting import PARENT_LOG
-from botting.core import HANDLE, Key, StartupRefused
-from maple.decision_makers.mob_detection import (
-    get_mobs_positions_in_img,
-    mob_boxes_in_virtual_px,
-)
+from botting.core import Key, StartupRefused
 from maple.decision_makers.providers.attacks import ATTACKS, Attack
-from maple.decision_makers.providers.client import FRAME
 from maple.decision_makers.providers.hunting_area import (
     AREA_PRESENCE,
     AREA_STRETCHES,
@@ -80,9 +75,9 @@ from maple.decision_makers.providers.hunting_area import (
     free_cells,
     near,
 )
-from maple.decision_makers.providers.map import POSITION_FUSION, WORLD_MAP
+from maple.decision_makers.providers.map import WORLD_MAP
 from maple.decision_makers.providers.minimap import POSITION
-from maple.decision_makers.providers.mobs import MOBS
+from maple.decision_makers.providers.perception import OBSERVATION
 from maple.model.characters.placed_reach import Placement, counted
 from maple.model.characters.reach import Reach
 from maple.model.world.hunting_area import (
@@ -242,16 +237,12 @@ class HuntingAreaSource:
     worth going to.
     """
 
-    #: What it reads through the Provider: the window, the frame and the mobs to
-    #: find on it, the map, the position with the Camera it was read through,
-    #: the area and where in it the character may go, who has settled, and
-    #: the attacks.
+    #: What it reads through the Provider: the latest Observation, with its
+    #: mobs and the Camera that placed them, the map, the position, the area
+    #: and where in it the character may go, who has settled, and the attacks.
     needs: ClassVar[tuple[Key[Any], ...]] = (
-        HANDLE,
-        FRAME,
-        MOBS,
+        OBSERVATION,
         WORLD_MAP,
-        POSITION_FUSION,
         POSITION,
         HUNTING_AREA,
         AREA_STRETCHES,
@@ -368,9 +359,8 @@ class HuntingAreaSource:
         return self._last_sure
 
     def _camera(self) -> Camera | None:
-        """The Camera the last position read matched; None when it matched none."""
-        fusion = self.provider.read(POSITION_FUSION)
-        return None if fusion is None else fusion.camera
+        """The Camera of the latest Observation; None when it matched none."""
+        return self.provider.read(OBSERVATION).camera
 
     def _presence(self) -> AreaPresence:
         return self.provider.read(AREA_PRESENCE) or NOBODY
@@ -401,29 +391,24 @@ class HuntingAreaSource:
 
     def _look(self, now: float, others: Sequence[Point]) -> Look:
         """
-        Find the mobs on a fresh frame, placed through the Camera its position
-        read matched, and mark the cells it shows seen. `BLIND` when the Camera
-        is not read.
+        The mobs of the latest Observation (#706), placed through its Camera,
+        and mark the cells it shows seen. `BLIND` when the Camera is not read.
         """
-        provider = self.provider
         self._looked_at = now
-        frame = provider.refresh(FRAME)
-        # Read on this frame, so its Camera is the one that places the mobs.
-        provider.refresh(POSITION)
-        camera = self._camera()
-        if camera is None or not frame.ok:
+        observation = self.provider.read(OBSERVATION)
+        camera = observation.camera
+        if camera is None or not observation.frame.ok:
             return BLIND
         self._mark_seen(camera, now)
-        found = get_mobs_positions_in_img(
-            frame.pixels, provider.read(MOBS), provider.read(HANDLE)
-        )
         area = self._area()
         mobs = tuple(
-            box
-            for box in mob_boxes_in_virtual_px(found, frame.client_size, camera)
-            if area.contains(feet(box)) and not near(feet(box), others)
+            mob.virtual
+            for mob in observation.mobs
+            if mob.virtual is not None
+            and area.contains(feet(mob.virtual))
+            and not near(feet(mob.virtual), others)
         )
-        return Look(mobs, sighted=True, scale=camera.scale(frame.client_size))
+        return Look(mobs, sighted=True, scale=camera.scale(observation.client_size))
 
     def _mark_seen(self, camera: Camera | None, now: float) -> None:
         """Every cell whose middle is inside the Camera's play area is seen now."""

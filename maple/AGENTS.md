@@ -94,8 +94,15 @@ virtual px on `WORLD_MAP`:
   by that class first, from the first frame, the tag finder behind it
   (`OwnFirstFinder`, `Character.character_finder`, #680). A `MyCharacter` box
   is cross-checked with the minimap like our tag.
+- Every DecisionMaker takes the client through one Observation per frame
+  (`perception.py`, #706): `PerceptionProvider`'s worker thread captures,
+  reads the minimap and the position, and runs each detection model once;
+  `OBSERVATION`, `FRAME`, `POSITION` and `ON_SCREEN_POSITION` are served from
+  the latest one. Don't run a model or read the fusion anywhere else: take
+  the Observation's mobs, Camera and position. `refresh(FRAME)` waits for an
+  Observation of a frame captured after the call.
 - `ON_SCREEN_POSITION`, the box `MobsHitting` and the `smart` source act on,
-  is the box of the character a `fused` read chose (`Fusion.box`: the
+  is the Observation's: the box of the character a `fused` read chose (`Fusion.box`: the
   model's box, or our tag's text just under the feet). Otherwise it is the
   detection model's (`Character.get_onscreen_position`: a `MyCharacter` box
   outright, else `OwnCharacterPicker`'s guess), with no minimap check.

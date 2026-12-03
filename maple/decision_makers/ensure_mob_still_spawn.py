@@ -16,7 +16,6 @@ from maple.telemetry_events import (
     MobSpawnRestoredPayload,
 )
 
-from .mob_detection import mob_count_in_img
 from .mobs_hitting import MobsHitting
 from .providers import (
     AREA_STRETCHES,
@@ -24,7 +23,7 @@ from .providers import (
     DESTINATION,
     FRAME,
     HANDLE,
-    MOBS,
+    OBSERVATION,
     wander,
     wander_in_area,
 )
@@ -54,7 +53,14 @@ class CheckMobsStillSpawn(DecisionMaker):
     _throttle = 3.0
     FAILSAFE_TIMER = 30.0
     screen_readers = (CHAT,)
-    reads = (FRAME, MOBS, HANDLE, CHAT_SHOWN, AREA_STRETCHES, *Reactions.reads)
+    reads = (
+        FRAME,
+        OBSERVATION,
+        HANDLE,
+        CHAT_SHOWN,
+        AREA_STRETCHES,
+        *Reactions.reads,
+    )
     steers = (DESTINATION,)
     pauses = (
         MobsHitting,
@@ -196,12 +202,8 @@ class CheckMobsStillSpawn(DecisionMaker):
             await asyncio.sleep(0.5)
 
     def _mob_count(self) -> int:
-        """How many of the map's mobs the current frame shows."""
-        return mob_count_in_img(
-            self.read(FRAME).pixels,
-            self.read(MOBS),
-            self.read(HANDLE),
-        )
+        """How many of the map's mobs the latest Observation shows (#706)."""
+        return len(self.read(OBSERVATION).mobs)
 
     def _chat_shown(self) -> bool | None:
         """

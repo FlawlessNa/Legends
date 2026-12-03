@@ -19,8 +19,9 @@ question. The rules that a change can *violate* are in
   Runs `asyncio.run()` over its Bots. Each Bot owns a `BotData`, the
   Providers of the Data Keys its DecisionMakers read, a set of
   `DecisionMaker`s and a `Supervisor`, which runs every DecisionMaker's
-  decision loops as asyncio tasks in the Engine's event loop. No thread is
-  involved in pausing (ADR 0004).
+  decision loops as asyncio tasks in the Engine's event loop, beside the
+  Providers' own tasks (perception's, below). No thread is involved in
+  pausing (ADR 0004).
 - **Peripherals Process** — one. Screen recorder, Discord I/O (user → main),
   Discord relay (main → user), as three tasks in one loop.
 - **Manager Process** — `multiprocessing.Manager()`. Holds the `metadata`
@@ -34,10 +35,51 @@ Transport facts that constrain code:
   `send()`.
 - Pipe reads block. Both ends poll via `asyncio.to_thread(pipe.poll)`. Don't
   add a blocking read to an event loop.
-- Engines **read** the game clients: each Bot's `FRAME`, one Desktop
-  Duplication capture (`botting.screen`), which the readers and detection
-  share. Main Process **writes** to them. An Engine that tries to send input
+- Engines **read** the game clients: one Desktop Duplication capture per
+  process (`botting.screen`), which each Bot's perception takes its frames
+  from. Main Process **writes** to them. An Engine that tries to send input
   raises.
+
+## Perception
+
+How a frame becomes what every DecisionMaker reads (#706). The engine side is
+generic; the Observation and `perceive` are `maple`'s
+(`maple/decision_makers/perception.py`, `providers/perception.py`).
+
+- **A Provider can run a task.** A Provider that defines `run()` has it run by
+  `Bot.start`, in one `TaskGroup` with the Supervisor, from the start barrier
+  until the Bot stops. Perception's is the only one.
+- **A Data Key can be derived from another.** `register(KEY, update,
+  follows=OTHER)`: each new value of `OTHER` makes `KEY` stale, so its next
+  read updates it, and `refresh(KEY)` refreshes `OTHER` first. `FRAME`,
+  `ON_SCREEN_POSITION`, `POSITION` and the minimap's keys follow
+  `OBSERVATION`.
+- **One worker thread makes every Observation.** `PerceptionProvider` owns a
+  one-thread executor. In it, a pass captures a frame and calls `perceive`,
+  which reads the minimap and the position, runs each detection model once
+  (at the lowest threshold its callers use), and returns an immutable
+  Observation. The position fusion, the on-screen continuity and
+  `PositionReader`'s timers are touched only there. The worker writes nothing
+  to `BotData` and sends nothing.
+- **The task publishes on the loop.** It awaits the worker's pass, stores the
+  Observation in `OBSERVATION`, announces `OBSERVATION_READY`, and asks for the
+  next pass at once. A frame that repeats the last one (an unchanged screen)
+  is looked at again only after 0.25 s. Reading any perception key runs no
+  model and captures nothing.
+- **A refresh waits for a new frame.** `refresh(OBSERVATION)`, or of a key
+  that follows it (`refresh(FRAME)` after a DecisionMaker's own keypress),
+  queues a pass on the same worker and blocks the loop until it is done, as
+  a refresh of the frame always has. A pass the task finishes after it, with
+  an older frame, is dropped.
+- **A failed position read is only carried.** `perceive` puts why it failed in
+  the Observation (`position_failure`). Reading `POSITION` raises it on the
+  loop, into `MinimapRecovery`, as a failed read always has.
+- **One inference at a time.** `run_detection_model` holds a class-wide lock
+  over its cache, the model call and its `detection.pass` emit; `FrameSource`
+  holds one over its capture.
+- **Its rate is recorded.** `perception.rate`, once a second: how many
+  Observations, the gaps between them, the pass time, the age at publish and
+  how many had a mob.
 
 ## The action path
 
@@ -171,13 +213,14 @@ registered in `ignored_keys`, or `_monitor_proxy` will try to service it as one.
 | `engine.loop_lag` probe | `botting/core/loop_lag.py` |
 | Bot lifecycle, Discord pause/resume | `botting/core/bot.py` |
 | Decision loops, Pauses, restarts | `botting/core/supervisor.py` |
-| Data Keys, Providers, assembly order | `botting/core/data_keys.py` |
+| Data Keys, Providers, assembly order, Provider tasks | `botting/core/data_keys.py` |
+| Perception: the Observation, `perceive`, its Provider | `maple/decision_makers/perception.py`, `providers/perception.py` |
 | Assembly, before the start barrier | `botting/core/bot.py` (`start`) |
 | Decide cycle, Correlation IDs, `pause`, `pause_for_user` | `botting/core/decision_maker.py` |
 | Priority, cancellation, `action.*` telemetry | `botting/core/async_task_manager.py` |
 | `ActionRequest`, `Updates` (superseding), `ActionWithValidation` | `botting/core/action_data.py` |
 | The client state (priority holding a client, facing) | `botting/core/client_state.py` |
-| Managed attributes, update thresholds | `botting/core/bot_data.py` |
+| Managed attributes, update thresholds, derived keys | `botting/core/bot_data.py` |
 | Proxy protocol / namespaced metadata | `botting/core/proxy_factory.py`, `metadata.py` |
 | Focus lock, ledger, `SendInput`, the guard, `hold_keys` | `botting/controller/inputs/` |
 | Key binds, mouse, high-level input | `botting/controller/high_level.py` |

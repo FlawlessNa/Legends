@@ -24,14 +24,15 @@ Path is planned to the driver's target in virtual px. The schedule names its map
 game name or id, resolved through the game data catalogue and checked against the
 bot's own map at start. Nothing here reads `configs/maps`.
 
-**Samples.** While an Action is in flight a cycle cannot decide, but it still reads
-the position and hands it to the driver as a sample: what the physics are measured
-from (`maple/calibration/analysis.py`). A sample read that fails is recorded as
-unsure; it never calls the minimap's error handler, which sends input, in the
-middle of the Action.
+**Samples.** While an Action is in flight a cycle cannot decide, but it still
+takes the position and hands it to the driver as a sample: what the physics are
+measured from (`maple/calibration/analysis.py`). A sample is the next
+Observation's position (#706), so samples come at the Observation rate. One
+whose read failed is recorded as unsure; it never calls the minimap's error
+handler, which sends input, in the middle of the Action.
 
-**The cycle starts on the finish** (#540). A read takes 115 to 340 ms, longer
-than the loop's period, so samples run back to back, and the Action used to
+**The cycle starts on the finish** (#540). A read took 115 to 340 ms, longer
+than the loop's period, so samples ran back to back, and the Action used to
 end in the middle of one: the next cycle waited for that read to end before
 its own began, a median 70 ms of every boundary (4.2 s of run 28's 54 s, 41 s
 of run 29's 655 s). Now a cycle whose sample read would still be running when
@@ -87,20 +88,18 @@ from .providers import (
     ACTION_DURATION,
     CALIBRATION,
     DESTINATION,
-    FRAME,
     GAME_PHYSICS,
     HANDLE,
     MAP_ID,
-    MINIMAP_READING,
     MOVEMENTS,
+    OBSERVATION,
+    OBSERVATION_READY,
     PATH,
     POSITION,
-    POSITION_FUSION,
     PROFILE_JUMP_MULTIPLIER,
     PROFILE_SPEED_MULTIPLIER,
     WORLD_MAP,
     PathingProvider,
-    PositionReader,
     actionable,
     pathing,
 )
@@ -123,9 +122,7 @@ class TrialRunner(DecisionMaker):
         HANDLE,
         MAP_ID,
         WORLD_MAP,
-        FRAME,
-        MINIMAP_READING,
-        POSITION_FUSION,
+        OBSERVATION,
         POSITION,
         PATH,
         MOVEMENTS,
@@ -136,6 +133,8 @@ class TrialRunner(DecisionMaker):
         CALIBRATION,
     )
     steers = (DESTINATION,)
+    #: Each sample is the next Observation's position.
+    awaits = (OBSERVATION_READY,)
     pauses = ("maple.decision_makers.trial_runner.TrialRunner",)
 
     #: The default decision-loop interval, and the `decision_interval` Knob's default.
@@ -145,7 +144,7 @@ class TrialRunner(DecisionMaker):
     #: The default Action duration cap, and the `action_duration` Knob's default.
     DEFAULT_ACTION_DURATION = 1.0
 
-    #: How many of the latest position reads time one (`_read_time`).
+    #: How many of the latest samples time one (`_read_time`).
     READS_TIMED = 15
 
     #: When the Action in flight is due to end at the latest, on
@@ -154,7 +153,7 @@ class TrialRunner(DecisionMaker):
     _finish_due: float | None = None
     #: Whether a cycle already waited on the Action in flight.
     _waited: bool = False
-    #: Seconds the latest position reads took, newest last (`READS_TIMED`).
+    #: Seconds the latest samples took to come, newest last (`READS_TIMED`).
     _read_times: tuple[float, ...] = ()
 
     def __init__(
@@ -184,13 +183,6 @@ class TrialRunner(DecisionMaker):
         self._record_path = record_path
         #: The Bot's pathing, whose Knobs each batch sets. Set by `setup()`.
         self._pathing: PathingProvider
-        self._position_reader = PositionReader(
-            self,
-            self.emit,
-            fusion=lambda: self.read(POSITION_FUSION),
-            minimap=lambda: self.read(MINIMAP_READING),
-            frame=lambda: self.read(FRAME),
-        )
 
     def setup(self) -> None:
         """
@@ -262,7 +254,7 @@ class TrialRunner(DecisionMaker):
         # position read is a sample instead, which judges nothing.
         if not self.lock.acquire(blocking=False):
             if not self._finish_near():
-                self._driver.sample(self._sample_position(), time.monotonic())
+                self._driver.sample(await self._sample_position(), time.monotonic())
                 return
             if not await self._await_finish():
                 return  # The Action outlived its cap: the next cycle samples.
@@ -454,19 +446,22 @@ class TrialRunner(DecisionMaker):
             self._last_target = target
         return float(self._last_target[0]), float(self._last_target[1])
 
-    def _sample_position(self) -> Reading[VirtualPosition]:
+    async def _sample_position(self) -> Reading[VirtualPosition]:
         """
-        One position read for a sample, by its own `PositionReader`. A read that
-        raises is recorded as unsure and left at that: the minimap's error
+        The next Observation's position, for a sample (#706). One whose read
+        failed is recorded as unsure and left at that: the minimap's error
         handler, which `POSITION` calls, sends input, and an Action is in flight.
         """
         began = time.monotonic()
         try:
-            return self._position_reader()
-        except ValueError as error:
-            return Reading.unsure(time.monotonic(), f"sample: {error}")
+            observation = await self.wait_for(OBSERVATION_READY)
         finally:
             self._timed(began)
+        if observation.position_failure is not None:
+            return Reading.unsure(
+                time.monotonic(), f"sample: {observation.position_failure}"
+            )
+        return observation.position
 
     # --- The finish ---------------------------------------------------------------
 

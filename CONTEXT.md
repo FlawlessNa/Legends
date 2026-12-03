@@ -142,6 +142,13 @@ A DecisionMaker or a Provider announces it, and the DecisionMakers that await it
 A Bot whose DecisionMaker awaits a Signal that nothing in it announces is refused at assembly.
 _Avoid_: Event - a Telemetry Record has an Event Type; a Signal is not recorded.
 
+**Observation**:
+One look at the client, made from one frame (`maple/decision_makers/perception.py`): the frame and when it was captured, the Camera, the play area above the chat, the minimap read on it, the character's fused virtual position and its box on screen, whether it is on a rope or airborne, and the mobs on it, on screen and in virtual px.
+It is immutable, and made off the event loop by one function (`perceive`), which runs each detection model once per frame; the Bot's perception makes the next one as soon as the last is published, and announces it (`OBSERVATION_READY`).
+`OBSERVATION` serves the latest one, and `FRAME`, `POSITION` and `ON_SCREEN_POSITION` are served from it, so every DecisionMaker sees the same moment and nothing else runs a model.
+A position read that failed is carried in it, not acted on: reading `POSITION` hands it to the minimap's recovery.
+_Avoid_: Snapshot - the codebase already uses "snapshot" for a copy of bot data (see **Golden**); frame - the Observation's frame is the pixels it was made from.
+
 **Turn Gate**:
 One decision at a time on the client, for one DecisionMaker (`TurnGate`): a decision enters it before it sends an Action, and the Action's callback leaves it from Main Process once the Action is done.
 It wraps a Manager Lock, because that release runs in another process.

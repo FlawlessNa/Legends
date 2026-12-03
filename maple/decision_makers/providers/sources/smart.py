@@ -14,22 +14,17 @@ import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, ClassVar
 
-import numpy as np
-
-from botting.core import HANDLE, Key, StartupRefused
-from maple.decision_makers.mob_detection import (
-    get_mobs_positions_in_img,
-    mobs_in_virtual_px,
-)
+from botting.core import Key, StartupRefused
 from maple.decision_makers.providers.attacks import ATTACKS
-from maple.decision_makers.providers.client import FRAME
-from maple.decision_makers.providers.map import POSITION_FUSION, WORLD_MAP
+from maple.decision_makers.providers.map import WORLD_MAP
 from maple.decision_makers.providers.minimap import POSITION
-from maple.decision_makers.providers.mobs import MOBS
-from maple.decision_makers.providers.on_screen import ON_SCREEN_POSITION
+from maple.decision_makers.providers.perception import (
+    OBSERVATION,
+    ON_SCREEN_POSITION,
+)
 
 if TYPE_CHECKING:
-    from botting.screen import Frame
+    from maple.decision_makers.perception import Observation, SeenMob
     from maple.decision_makers.providers.destination import DestinationProvider
     from maple.model.navigation import Point
 
@@ -46,18 +41,19 @@ class SmartSource:
     that many are around, an attack would fire.
     """
 
-    #: What it reads through the Provider: the window, the frame and the mobs
-    #: to find them on it, the map, and the position with the camera it was
-    #: read through.
+    #: What it reads through the Provider: the latest Observation, with the
+    #: character's box, the mobs and the Camera that placed them, the map, and
+    #: the position.
     needs: ClassVar[tuple[Key[Any], ...]] = (
-        HANDLE,
-        FRAME,
-        MOBS,
+        OBSERVATION,
+        ON_SCREEN_POSITION,
         WORLD_MAP,
-        POSITION_FUSION,
         POSITION,
         ATTACKS,
     )
+    #: How far around the character's box it counts mobs, in client px:
+    #: sideways, and up and down.
+    AROUND = (500, 100)
 
     #: Arrival, in virtual px: 4 minimap px.
     ARRIVAL = 64.0
@@ -113,25 +109,13 @@ class SmartSource:
 
         # Reached once it has stood on target for longer than TIME_ON_TARGET.
         self._first_time_on_target = True
-        # Check for mobs in the vicinity.
-        provider.refresh(FRAME)
-        on_screen_pos = self._on_screen_position()
+        # Check for mobs in the vicinity, on the latest Observation (#706).
+        observation = provider.read(OBSERVATION)
+        on_screen_pos = observation.on_screen or provider.data.peek(ON_SCREEN_POSITION)
         if on_screen_pos is not None:
-            x1, y1, x2, y2 = on_screen_pos
-            frame = provider.read(FRAME)
-            shape = frame.pixels.shape
-            mask = np.zeros(shape, np.uint8)
-            mask[
-                max(0, y1 - 100) : min(shape[0], y2 + 100),
-                max(0, x1 - 500) : min(shape[1], x2 + 500),
-            ] = 255
-            mobs_locations = get_mobs_positions_in_img(
-                frame.pixels, provider.read(MOBS), provider.read(HANDLE), mask=mask
-            )
-            if len(mobs_locations) >= max(
-                self.mob_count_threshold, self.MIN_MOBS_THRESHOLD
-            ):
-                stepped = self._step_towards_mobs(mobs_locations, frame, target)
+            mobs = [mob for mob in observation.mobs if _near(mob.box, on_screen_pos)]
+            if len(mobs) >= max(self.mob_count_threshold, self.MIN_MOBS_THRESHOLD):
+                stepped = self._step_towards_mobs(mobs, observation, target)
                 if stepped is not None:
                     return stepped
 
@@ -144,40 +128,22 @@ class SmartSource:
         """A fresh random point on a platform a Path reaches."""
         return self.provider.random_point()
 
-    def _on_screen_position(self) -> tuple[int, int, int, int] | None:
-        """
-        Where the character was last found on screen, refreshed when stale, as
-        `MobsHitting`, which reads `ON_SCREEN_POSITION`, has it. Not in `needs`:
-        only this source looks at it, and a Bot that builds the Provider without
-        hitting mobs (a calibration sitting) has no chat reader to find the
-        character with. None when nothing reads it.
-        """
-        data = self.provider.data
-        if not data.is_provided(ON_SCREEN_POSITION):
-            return None
-        last_known = data.peek(ON_SCREEN_POSITION)
-        return data.read(ON_SCREEN_POSITION) or last_known
-
     def _step_towards_mobs(
-        self, mobs: list[Sequence[int]], frame: Frame, target: Point
+        self, mobs: Sequence[SeenMob], observation: Observation, target: Point
     ) -> Point | None:
         """
         A point on the destination's platform, towards the side most of `mobs`
         are on: their mean distance from the character, at most `STEP`. The mobs
-        are placed in virtual px through the camera of the frame they were found
-        on; None when that frame's camera or position isn't read, or the
-        destination is on no platform.
+        are placed in virtual px through the Observation's Camera; None when it
+        has no Camera or no position, or the destination is on no platform.
         """
         provider = self.provider
-        # Read on this frame, so its camera is the one that places the mobs.
-        reading = provider.refresh(POSITION)
-        fusion = provider.read(POSITION_FUSION)
-        camera = None if fusion is None else fusion.camera
+        reading = observation.position
         platform = provider.world_map().platform_at(target)
-        if camera is None or reading.value is None or platform is None:
+        if observation.camera is None or reading.value is None or platform is None:
             return None
         here = reading.value.x
-        xs = [x for x, _ in mobs_in_virtual_px(mobs, frame.client_size, camera)]
+        xs = [mob.feet[0] for mob in mobs if mob.feet is not None]
         left = [here - x for x in xs if x < here]
         right = [x - here for x in xs if x >= here]
         if len(left) > len(right):
@@ -186,3 +152,12 @@ class SmartSource:
             x = min(here + min(statistics.mean(right), self.STEP), platform.right)
         y = platform.y_at(x)
         return None if y is None else (x, y)
+
+
+def _near(box: Sequence[int], character: Sequence[int]) -> bool:
+    """Whether `box` overlaps the client within `SmartSource.AROUND` of the
+    character's box, as the mask its mobs were found through did."""
+    x1, y1, x2, y2 = character
+    sideways, up_down = SmartSource.AROUND
+    left, top, right, bottom = x1 - sideways, y1 - up_down, x2 + sideways, y2 + up_down
+    return box[0] < right and box[2] > left and box[1] < bottom and box[3] > top

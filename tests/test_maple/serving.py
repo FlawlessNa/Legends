@@ -6,6 +6,11 @@ The client shows whatever `frames` returns, one call per capture. The screen
 readers are the test's own, by `ScreenReadersProvider`'s keywords (`chat=`,
 `buffs=`...). Assembly then builds whatever else a DecisionMaker reads, as it
 does for a Bot: `assemble(served, SomeDecisionMaker)`.
+
+Perception is a stand-in (`_serve_perception`): `FRAME` is the client's capture,
+taken when read past `FRAME_REFRESH` or refreshed, and the Observation is that
+frame's, with what the test gives it (`observed`). The real one, with its
+worker and its task, is `test_perception`'s.
 """
 
 import queue
@@ -17,6 +22,7 @@ from typing import Any
 import pytest
 
 from botting.core import (
+    HANDLE,
     BotData,
     DecisionMaker,
     Key,
@@ -26,6 +32,8 @@ from botting.core import (
 )
 from botting.core.data_keys import resolve_providers
 from botting.screen import Reading, capture
+from botting.utilities import Box
+from maple.decision_makers.perception import Observation
 from maple.decision_makers.providers import (
     AREA_PRESENCE,
     AREA_STRETCHES,
@@ -33,6 +41,8 @@ from maple.decision_makers.providers import (
     DESTINATION,
     FRAME,
     HUNTING_AREA,
+    OBSERVATION,
+    ON_SCREEN_POSITION,
     POSITION,
     SKILLS,
     AreaPresence,
@@ -46,6 +56,7 @@ from maple.decision_makers.providers import (
     MinimapProvider,
     MobsProvider,
     PathingProvider,
+    PerceptionProvider,
     ProfileProvider,
     ScreenReadersProvider,
     SkillsProvider,
@@ -67,6 +78,33 @@ class Client:
     def grab(self, handle: int) -> object:
         self.grabs += 1
         return self.frames()
+
+
+def observed(frame: object, **fields: Any) -> Observation:  # noqa: ANN401 - Observation's fields
+    """
+    An Observation of `frame`: none of the minimap, the position, our box or
+    mobs, unless `fields` give them; the play area the frame's whole client.
+    """
+    width, height = getattr(frame, "client_size", (0, 0))
+    values: dict[str, Any] = {
+        "camera": None,
+        "minimap": Reading.unsure(0.0, "not read"),
+        "minimap_box": None,
+        "play_area": Box(left=0, right=width, top=0, bottom=height),
+        "position": Reading.unsure(0.0, "not read"),
+        "position_failure": None,
+        "on_screen": None,
+        "on_rope": False,
+        "airborne": False,
+        "mobs": (),
+    }
+    values.update(fields)
+    return Observation(frame=frame, **values)  # pyright: ignore[reportArgumentType] - any frame a test shows
+
+
+#: Seconds `serve`'s frame is served before a read captures the next one, as
+#: before Observations.
+FRAME_REFRESH = 0.1
 
 
 class Proxies:
@@ -104,17 +142,21 @@ def serve(
     character: object = None,
     buff_names: tuple[str, ...] = (),
     skills: Mapping[str, object] | None = None,
+    world_map: WorldMap | None = None,
+    observe: Callable[[object], Observation] = observed,
     **readers: object,
 ) -> Served:
     """
     `ign`'s data, with the window, the replies switch, the screen readers, the
-    character and its skills when they are given, and the client's frame and
-    chat keys.
+    map, its mobs (none), the character, its skills when they are given, the
+    client's chat keys, and its frame, through a stand-in perception
+    (`_serve_perception`).
 
     :param frames: What the client shows, one call per capture.
-    :param character: What `CHARACTER` serves; none is served without one,
-        or without `buff_names`, which its Provider serves too.
+    :param character: What `CHARACTER` serves.
     :param skills: What `SKILLS` serves; none is served without them.
+    :param world_map: What `WORLD_MAP` serves, with no position fusion.
+    :param observe: The Observation of each frame.
     :param readers: The screen readers, by `ScreenReadersProvider`'s keywords.
     """
     client = Client(frames)
@@ -125,19 +167,61 @@ def serve(
     replies = providers.add(RepliesProvider)
     assert isinstance(replies, RepliesProvider)
     providers.add(ScreenReadersProvider, sprites=None, **readers)
-    if character is not None or buff_names:
-        providers.add(
-            CharacterProvider,
-            character_class=lambda *_: character,
-            buff_names=buff_names,
-        )
+    providers.add(
+        MapProvider,
+        map_id=0 if world_map is None else world_map.id,
+        world_map=world_map,
+    )
+    providers.add(
+        CharacterProvider,
+        character_class=lambda *_: character,
+        buff_names=buff_names,
+    )
     if skills is not None:
         # Built as `MapleBot.child_init` builds it, from `skills` rather than
         # the keybindings and the catalogue.
         monkeypatch.setattr(SkillsProvider, "_skills", lambda _: dict(skills))
         providers.add(SkillsProvider, job="Beginner")
+    providers.add(MobsProvider)
     providers.add(ClientProvider, chat_keys=dict(chat_keys or {}))
+    _serve_perception(providers, observe)
     return Served(data, providers, client, replies, pipe)
+
+
+async def _no_task() -> None:
+    """The stand-in perception's task: nothing, its keys capture when read."""
+
+
+def _serve_perception(
+    providers: Providers, observe: Callable[[object], Observation]
+) -> None:
+    """
+    Perception as `serve` serves it, where assembly looks for
+    `PerceptionProvider`: `FRAME` is the client's capture, taken again when
+    read once `FRAME_REFRESH` has passed, or refreshed; the Observation follows
+    it (`observe`), and our box follows the Observation. No worker, no task.
+    """
+    data = providers.data
+    perception = object.__new__(PerceptionProvider)
+    perception.data = data
+    perception.run = _no_task  # pyright: ignore[reportAttributeAccessIssue] - a Bot that starts runs no worker
+    providers._built[PerceptionProvider] = perception  # pyright: ignore[reportPrivateUsage] - the stand-in's seam
+    handle = data.read(HANDLE)
+    data.provide(
+        FRAME,
+        perception,
+        lambda: capture.frame_source().grab(handle),
+        threshold=FRAME_REFRESH,
+    )
+    data.provide(
+        OBSERVATION, perception, lambda: observe(data.read(FRAME)), follows=FRAME
+    )
+    data.provide(
+        ON_SCREEN_POSITION,
+        perception,
+        lambda: data.read(OBSERVATION).on_screen,
+        follows=OBSERVATION,
+    )
 
 
 def serve_skills(data: BotData, skills: Mapping[str, object]) -> None:
@@ -173,6 +257,7 @@ def destination(
     stretches: tuple[Stretch, ...] | None = None,
     presence: AreaPresence | None = None,
     attacks: tuple[Attack, ...] | None = None,
+    observe: Callable[[object], Observation] = observed,
     **settings: object,
 ) -> DestinationProvider:
     """
@@ -182,7 +267,8 @@ def destination(
 
     The window, the map and its mobs (none) are served by their Bot-level
     Providers; `POSITION` and `FRAME` are registered as `MinimapProvider` and
-    `ClientProvider` register them, from `at` and `frame`, with no client.
+    the perception register them, from `at` and `frame`, with no client, and
+    the Observation is `frame`'s (`observed`), unless `observe` gives one.
     The Hunting Area's keys and `ATTACKS` are registered as their Providers
     register them, from `area`, `stretches`, `presence` and `attacks`: None,
     as with a rotation other than `hunting_area`, unless given; `override`
@@ -200,7 +286,9 @@ def destination(
         position_fusion=position_fusion,
     )
     providers.add(MobsProvider)
-    data.provide(FRAME, object.__new__(ClientProvider), frame)
+    perception = object.__new__(PerceptionProvider)
+    data.provide(FRAME, perception, frame)
+    data.provide(OBSERVATION, perception, lambda: observe(data.read(FRAME)))
     data.provide(POSITION, object.__new__(MinimapProvider), at, initial_value=at())
     data.update_attribute(POSITION.name)
     area_provider = object.__new__(HuntingAreaProvider)

@@ -9,16 +9,15 @@ Two helpers are shared with DecisionMakers that need them:
 
 - `MinimapRecovery` makes the minimap place the character again. The Provider
   holds one as `POSITION`'s error handler; `CheckStillInMap` holds its own.
-- `PositionReader` reads the virtual position, and holds while the minimap's
-  marker is unplaced. The Provider holds one for `POSITION`; a DecisionMaker
-  that reads a position itself, with no error handler (`TrialRunner`'s
-  samples), holds its own.
+
+`POSITION` is the latest Observation's (#706): `PositionReader`
+(`maple.decision_makers.perception`) reads it in the perception thread, and a
+read that failed raises here, when `POSITION` is read, for `MinimapRecovery`.
 """
 
 import logging
 import multiprocessing.connection
 import time
-from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
 import win32gui
@@ -33,36 +32,37 @@ from botting.core import (
     ProxyFactory,
     StartupRefused,
 )
-from botting.screen import Frame, Reading, Status
+from botting.screen import Reading
 from botting.utilities import Box
 from maple.actions import ensure_minimap_displayed
+from maple.decision_makers.perception import (
+    UNPLACED_LIMIT,
+    PositionReader,
+    position_read_payload,
+)
 from maple.decision_makers.readings import HeldReading
 from maple.screen.minimap import MinimapReader, MinimapState, MinimapView
-from maple.screen.position import Fusion, PositionFusion, VirtualPosition
-from maple.telemetry_events import POSITION_READ, PositionReadPayload
+from maple.screen.position import VirtualPosition
 
-from .client import FRAME
-from .map import POSITION_FUSION, WORLD_MAP
+from .map import WORLD_MAP
+from .perception import FRAME, OBSERVATION
 from .screen_readers import MINIMAP_READER
 
+__all__ = [
+    "MINIMAP_BOX",
+    "MINIMAP_READING",
+    "MINIMAP_SHOWN",
+    "POSITION",
+    "UNPLACED_LIMIT",
+    "MinimapProvider",
+    "MinimapRecovery",
+    "PositionReader",
+    "minimap_position",
+    "position_or_unsure",
+    "position_read_payload",
+]
+
 logger = logging.getLogger(f"{PARENT_LOG}.{__name__}")
-
-UNPLACED_LIMIT = 120.0
-"""
-Wall seconds the minimap may stay shown without placing the character's
-marker before the bot stops holding (#502). Until then the position is
-`UNSURE`, so no Path is planned and no movement key is sent; past it,
-`POSITION`'s error handler gets one last try (moving the cursor off the
-minimap, re-showing it, 5 checks: about 10 s more), and the bot fails if that
-can't place it either.
-
-Why 120 s: movement recovery reports an unsure position after 30 s
-(`RecoveryThresholds.unsure_window`), so the hold is logged and reported well
-before it ends. What it waits out passes in seconds: a player or a window over
-the marker, the character walking out of a corner where too little of it is
-drawn. A character that can't be placed for two minutes is standing still in
-front of anyone watching, and a bot that can't see itself shouldn't go on.
-"""
 
 
 class MinimapProvider(Provider):
@@ -73,14 +73,13 @@ class MinimapProvider(Provider):
     `setup()` shows the minimap expanded (`ensure_minimap_displayed`), then
     registers the four keys, in that order: the reading, whether it is shown
     and its box are read at once; the position waits for its first reader.
-    A position the minimap can't give goes to `MinimapRecovery`.
+    Each is the latest Observation's (#706), taken again after each new one.
+    A position the minimap can't give goes to `MinimapRecovery`, when it is
+    read: the same trigger as before Observations.
     """
 
-    needs = (HANDLE, FRAME, MINIMAP_READER, POSITION_FUSION)
+    needs = (HANDLE, FRAME, OBSERVATION, MINIMAP_READER)
 
-    #: Seconds a reading, a box and a position are served before a read
-    #: refreshes them.
-    REFRESH = 0.1
     #: Seconds the minimap key may be pressed for to show the minimap.
     TIME_LIMIT = 7.5
 
@@ -95,13 +94,6 @@ class MinimapProvider(Provider):
         )
         self._bounds = HeldReading[MinimapView, Box | None](
             self, "minimap bounds", lambda view: view.bounds, None
-        )
-        self._position = PositionReader(
-            self,
-            self.emit,
-            fusion=lambda: self.read(POSITION_FUSION),
-            minimap=lambda: self.read(MINIMAP_READING),
-            frame=lambda: self.read(FRAME),
         )
         self._recovery = MinimapRecovery(self, self.proxies)
 
@@ -120,23 +112,28 @@ class MinimapProvider(Provider):
             self.proxies.instance(identifier, "Condition"),
             self.TIME_LIMIT,
         )
-        self.register(MINIMAP_READING, self._read, threshold=self.REFRESH)
+        self.register(
+            MINIMAP_READING,
+            lambda: self.read(OBSERVATION).minimap,
+            follows=OBSERVATION,
+        )
         self.register(MINIMAP_SHOWN, lambda: self._shown(self.read(MINIMAP_READING)))
-        # Refreshed with the reading it comes from, so a client resized
+        # Taken with the reading it comes from, so a client resized
         # mid-session moves it too.
         self.register(
             MINIMAP_BOX,
             lambda: self._bounds(self.read(MINIMAP_READING)),
-            threshold=self.REFRESH,
+            follows=OBSERVATION,
         )
-        # Not read here: the first consumer to ask reads it, and its reads cost
-        # a camera match each.
+        # Not taken here: the first consumer to ask takes it, so a read that
+        # failed reaches the error handler only once a consumer asks, as it
+        # always has.
         self.register(
             POSITION,
             self._position,
-            threshold=self.REFRESH,
             initial_value=Reading.unsure(0.0, "not read yet"),
             error_handler=self._recovery,
+            follows=OBSERVATION,
         )
 
     def _reader(self) -> MinimapReader:
@@ -147,11 +144,19 @@ class MinimapProvider(Provider):
             )
         return reader
 
-    def _read(self) -> Reading[MinimapView]:
-        return self._reader().read(self.read(FRAME))
+    def _position(self) -> Reading[VirtualPosition]:
+        """
+        The latest Observation's position.
+        :raises ValueError: its read failed (`PositionReader`), for
+            `MinimapRecovery`.
+        """
+        observation = self.read(OBSERVATION)
+        if observation.position_failure is not None:
+            raise ValueError(observation.position_failure)
+        return observation.position
 
 
-#: The minimap, read from the latest frame.
+#: The minimap, read on the latest Observation's frame.
 MINIMAP_READING: Key[Reading[MinimapView]] = Key("minimap_reading", MinimapProvider)
 #: Whether the minimap is read expanded: a minimised one shows no map, so no
 #: position. Not on screen is an answer (False); covered or unsure keeps the last
@@ -160,8 +165,8 @@ MINIMAP_SHOWN: Key[bool] = Key("minimap_shown", MinimapProvider)
 #: The whole minimap, frame included, in client pixels: the last one read, or
 #: None before the first (`HeldReading`).
 MINIMAP_BOX: Key[Box | None] = Key("minimap_box", MinimapProvider)
-#: The character's position, in virtual px, for every DecisionMaker (#398):
-#: `PositionReader`'s, with `MinimapRecovery` as its error handler.
+#: The character's position, in virtual px, for every DecisionMaker (#398): the
+#: latest Observation's, with `MinimapRecovery` as its error handler (#706).
 POSITION: Key[Reading[VirtualPosition]] = Key("position", MinimapProvider)
 
 
@@ -250,7 +255,7 @@ class MinimapRecovery:
             )
             logger.info("Minimap fully displayed confirmed")
             try:
-                holder.refresh(FRAME)
+                # A new Observation, of a frame captured now (#706).
                 minimap_position(holder.refresh(MINIMAP_READING))
                 break
             except Exception:
@@ -259,8 +264,8 @@ class MinimapRecovery:
                 if attempt >= self.ATTEMPTS:
                     raise
 
-        for key in (FRAME, MINIMAP_READING, MINIMAP_SHOWN, MINIMAP_BOX):
-            holder.refresh(key)
+        # The frame, the reading and the box are that Observation's already.
+        holder.refresh(MINIMAP_SHOWN)
 
     def move_cursor_off_minimap(self, identifier: str) -> None:
         """
@@ -312,127 +317,3 @@ def minimap_position(reading: Reading[MinimapView]) -> tuple[int, int]:
     if position.value is None:
         raise ValueError(f"position {position.status.value}: {position.detail}")
     return position.value
-
-
-class PositionReader:
-    """
-    The character's virtual position (`PositionFusion`), from the minimap
-    reading and the current frame. Every read is recorded (`position.read`),
-    unsure ones included.
-
-    **Who handles an unsure position** (#396). When the minimap gave no
-    position, this raises, and `MinimapRecovery` makes the minimap readable
-    again. When the minimap places the character, fusion places it too:
-    `coarse` where the play area doesn't (the reads disagree, or two characters
-    stand where the minimap puts ours: #529), with why in the detail. A
-    consumer that gets an `UNSURE` reading holds until a read places the
-    character (`PathingProvider` plans no Path, the rotation keeps its target).
-    A long streak of them is reported by movement recovery (#398).
-
-    **A shown minimap that doesn't place the marker holds too** (#502). Its
-    position is `COVERED` (too little of the marker drawn): re-showing the
-    minimap can't fix that, so the `UNSURE` reading is returned, the cause is
-    logged once, and every read tries again. Only once that has lasted
-    `UNPLACED_LIMIT` does this raise, for the error handler's last try.
-    """
-
-    def __init__(
-        self,
-        owner: object,
-        emit: Callable[[str, Mapping[str, Any]], None],
-        *,
-        fusion: Callable[[], PositionFusion | None],
-        minimap: Callable[[], Reading[MinimapView]],
-        frame: Callable[[], Frame],
-    ) -> None:
-        """
-        :param owner: Who reads, in the log lines.
-        :param emit: Emits the `position.read` record.
-        :param fusion: The map's `PositionFusion`, None when it has none.
-        :param minimap: The minimap reading.
-        :param frame: The frame it was read from.
-        """
-        self._owner = owner
-        self._emit = emit
-        self._fusion = fusion
-        self._minimap = minimap
-        self._frame = frame
-        #: When the minimap, shown, stopped placing the character's marker.
-        self._unplaced_since: float | None = None
-
-    def __call__(self) -> Reading[VirtualPosition]:
-        """
-        :raises ValueError: The minimap gave no position (not shown, not read,
-            its canvas not found, or its marker unplaced for `UNPLACED_LIMIT`),
-            or the bot has no position fusion (no map, or no frame check), which
-            hands over to `MinimapRecovery`.
-        """
-        fusion = self._fusion()
-        if fusion is None:
-            raise ValueError("no position fusion: the bot's map isn't known")
-        minimap = self._minimap()
-        result = fusion.read(self._frame(), minimap)
-        self._emit(POSITION_READ, position_read_payload(result))
-        position = result.position
-        if result.minimap is not None:
-            self._unplaced_since = None
-        elif _marker_unplaced(minimap):
-            return self._hold_unplaced(position)
-        elif position.value is None:
-            raise ValueError(f"position {position.status.value}: {position.detail}")
-        return position
-
-    def _hold_unplaced(
-        self, position: Reading[VirtualPosition]
-    ) -> Reading[VirtualPosition]:
-        """`position`, the minimap shown but its marker unplaced; it raises
-        once that has lasted `UNPLACED_LIMIT`."""
-        now = time.monotonic()
-        if self._unplaced_since is None:
-            self._unplaced_since = now
-            logger.warning(
-                "%s holds: %s. It gives up if this lasts %.0f s.",
-                self._owner,
-                position.detail,
-                UNPLACED_LIMIT,
-            )
-        elif now - self._unplaced_since >= UNPLACED_LIMIT:
-            self._unplaced_since = None
-            raise ValueError(
-                f"position {position.status.value} for {UNPLACED_LIMIT:.0f} s: "
-                f"{position.detail}"
-            )
-        return position
-
-
-def _marker_unplaced(minimap: Reading[MinimapView]) -> bool:
-    """Whether the minimap is read, shown with its map found, and only the
-    character's marker isn't placed (`COVERED`)."""
-    view = minimap.value
-    return (
-        view is not None
-        and view.state is MinimapState.EXPANDED
-        and view.self_position.status is Status.COVERED
-    )
-
-
-def position_read_payload(fusion: Fusion) -> PositionReadPayload:
-    """`position.read`'s payload, from a read of the position."""
-    value = fusion.position.value
-    camera = fusion.camera
-    minimap = fusion.minimap
-    return {
-        "status": fusion.position.status.value,
-        "source": None if value is None else value.source.value,
-        "x": None if value is None else round(float(value.x), 1),
-        "y": None if value is None else round(float(value.y), 1),
-        "minimap_x": None if minimap is None else int(minimap[0]),
-        "minimap_y": None if minimap is None else int(minimap[1]),
-        "camera_x": None if camera is None else int(camera.x),
-        "camera_y": None if camera is None else int(camera.y),
-        "found": len(fusion.sightings),
-        "near": fusion.near,
-        "by_tag": fusion.by_tag,
-        "own_elsewhere": fusion.own_elsewhere,
-        "detail": fusion.position.detail,
-    }

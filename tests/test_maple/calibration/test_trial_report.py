@@ -484,12 +484,11 @@ def test_the_settings_the_report_names_are_the_codes() -> None:
     """ "Where the time goes" quotes each setting's value; a change in the code
     must fail here rather than leave the report quoting the old one."""
     from botting.core.async_task_manager import AsyncTaskManager
-    from maple.decision_makers.providers import ClientProvider
     from maple.decision_makers.trial_runner import TrialRunner
 
     assert trial_report.LOOP_PERIOD == TrialRunner._throttle  # pyright: ignore[reportPrivateUsage]
     assert trial_report.HANDOFF_THROTTLE == AsyncTaskManager._throttle  # pyright: ignore[reportPrivateUsage]
-    assert trial_report.FRAME_CACHE == ClientProvider.FRAME_REFRESH
+    # `FRAME_CACHE` is history: the frame cache Trials ran with before #706.
 
 
 # --- at the key (#538) --------------------------------------------------------------

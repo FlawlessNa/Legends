@@ -5,7 +5,8 @@ The minimap's consumers on the new reader, fed synthetic frames: the map check,
 
 The Bot-level Providers are built as `MapleBot.child_init` builds them, with the
 synthetic minimap's reader, and a client that shows whatever frame the test
-puts on it.
+puts on it. The minimap is read through the real perception (#706): each
+Observation reads it once, and `MinimapProvider` serves its keys from it.
 """
 
 import asyncio
@@ -36,6 +37,7 @@ from maple.decision_makers import (
     CheckMobsStillSpawn,
     MobsHitting,
     Rotation,
+    perception,
 )
 from maple.decision_makers.ensure_still_in_map import CheckStillInMap, map_title
 from maple.decision_makers.providers import (
@@ -44,17 +46,22 @@ from maple.decision_makers.providers import (
     MINIMAP_BOX,
     MINIMAP_READING,
     MINIMAP_SHOWN,
+    OBSERVATION,
     POSITION,
     POSITION_FUSION,
+    CharacterProvider,
     ClientProvider,
     MapProvider,
     MinimapProvider,
     MinimapRecovery,
+    MobsProvider,
+    PerceptionProvider,
     PositionReader,
     ScreenReadersProvider,
 )
 from maple.decision_makers.providers import minimap as minimap_provider
 from maple.decision_makers.providers.minimap import UNPLACED_LIMIT, minimap_position
+from maple.decision_makers.trial_runner import TrialRunner
 from maple.screen.minimap import MINIMAP, MinimapReader, MinimapState, MinimapView
 from maple.screen.position import Fusion, PositionSource, VirtualPosition
 from maple.telemetry_events import (
@@ -126,8 +133,9 @@ def _serving(
 ) -> BotData:
     """
     A Bot's data with its Bot-level Providers: the window, the minimap's reader
-    (for `map_id`, None for a map the bot doesn't know), the map, and the
-    client's frame.
+    (for `map_id`, None for a map the bot doesn't know), the map (with a
+    minimap, so a position is read, when `fusion` is given), no character, no
+    mobs, and the client's chat keys. Perception is built by what needs it.
     """
     data = BotData("Tester")
     providers = Providers(data, pipe, _Proxies(), {})  # pyright: ignore[reportArgumentType] - a stand-in
@@ -139,10 +147,20 @@ def _serving(
         world_map=(
             None
             if map_id is None
-            else SimpleNamespace(id=map_id, name=None, street=None)
+            else SimpleNamespace(
+                id=map_id,
+                name=None,
+                street=None,
+                minimap=None if fusion is None else object(),
+                # One floor everywhere, no rope: the Observation's footing.
+                rope_at=lambda _: None,
+                platform_at=lambda _: object(),
+            )
         ),
         position_fusion=fusion,
     )
+    providers.add(CharacterProvider, character_class=lambda *_: None)
+    providers.add(MobsProvider)
     providers.add(ClientProvider, chat_keys={})
     return data
 
@@ -154,7 +172,9 @@ def _check(
     client: _Client, pipe: MockType, shown: Frame, map_id: int | None
 ) -> CheckStillInMap:
     client.shown = shown
-    check = CheckStillInMap({}, _serving(pipe, map_id), pipe)  # pyright: ignore[reportArgumentType] - no Manager needed
+    data = _serving(pipe, map_id)
+    _ensure(data, PerceptionProvider)  # what assembly builds for its `FRAME`
+    check = CheckStillInMap({}, data, pipe)  # pyright: ignore[reportArgumentType] - no Manager needed
     check.setup()
     return check
 
@@ -319,7 +339,8 @@ def test_setup_shows_the_minimap_then_registers_its_keys_in_order(
     provide = BotData.provide
 
     def registered(data: BotData, key: Key[Any], *rest: Any, **kw: Any) -> None:  # noqa: ANN401
-        order.append(key.name)
+        if key.provider is MinimapProvider:  # not the perception it needs
+            order.append(key.name)
         provide(data, key, *rest, **kw)
 
     mocker.patch.object(BotData, "provide", autospec=True, side_effect=registered)
@@ -616,10 +637,14 @@ class _Fusion:
         self.position = position
         self.minimap_read = minimap_read
         self.reads = 0
+        self.last: Fusion | None = None
 
     def read(self, frame: Frame, minimap: Reading[MinimapView]) -> Fusion:
         self.reads += 1
-        return Fusion(self.position, (600, 336) if self.minimap_read else None, near=1)
+        self.last = Fusion(
+            self.position, (600, 336) if self.minimap_read else None, near=1
+        )
+        return self.last
 
 
 class _Located:
@@ -635,12 +660,10 @@ class _Located:
             "Tester",
             lambda event, payload: self.emitted.append((event, payload)),
             fusion=lambda: self.fusion,  # pyright: ignore[reportArgumentType] - a stand-in
-            minimap=lambda: self.minimap,
-            frame=lambda: self.shown,
         )
 
     def __call__(self) -> Reading[VirtualPosition]:
-        return self.reader()
+        return self.reader(self.shown, self.minimap)
 
 
 def test_the_position_is_fusions_and_each_read_is_recorded() -> None:
@@ -700,11 +723,11 @@ def test_an_unsure_position_with_no_minimap_read_raises_for_the_error_handler() 
 
 
 class _Clock:
-    """`time.monotonic` for the minimap Provider's module, moved by hand."""
+    """`time.monotonic` for perception's module, moved by hand."""
 
     def __init__(self, mocker: MockerFixture) -> None:
         self.now = 1000.0
-        mocker.patch.object(minimap_provider.time, "monotonic", side_effect=self.read)
+        mocker.patch.object(perception.time, "monotonic", side_effect=self.read)
 
     def read(self) -> float:
         return self.now
@@ -819,8 +842,9 @@ def test_without_a_fusion_the_position_raises_for_the_error_handler() -> None:
 def test_the_position_has_the_minimaps_error_handler_and_waits_to_be_read(
     client: _Client, pipe: MockType, ensured: MockType
 ) -> None:
-    """Building the Provider reads no position, so it sends nothing: the first
-    consumer to ask reads it, and a read the minimap can't place goes to the
+    """Building the Provider reads the first Observation, its minimap and its
+    position, but acts on neither: the first consumer to ask for the position
+    takes that Observation's, and a read the minimap can't place goes to the
     minimap's error handler. `current_minimap_position` is gone from `BotData`
     (#398)."""
     fused = Reading.read(VirtualPosition(605.5, 340.0, PositionSource.FUSED), 3.0)
@@ -829,35 +853,16 @@ def test_the_position_has_the_minimaps_error_handler_and_waits_to_be_read(
     data = _provided(pipe, fusion=fusion)
 
     managed = data._managed  # pyright: ignore[reportPrivateUsage] - the attribute's configuration
-    assert fusion.reads == 0
+    assert fusion.reads == 1
     assert isinstance(managed[POSITION.name].error_handler, MinimapRecovery)
     assert "current_minimap_position" not in managed
     assert data.read(POSITION) == fused
-    assert fusion.reads == 1
+    assert fusion.reads == 1, "the position is the Observation's"
 
 
-def test_a_decision_makers_own_position_reads_are_its_own(
-    client: _Client, pipe: MockType, ensured: MockType, mocker: MockerFixture
-) -> None:
-    """
-    `TrialRunner` reads a position for each sample through a `PositionReader`
-    it holds: its records carry its decision's Correlation ID, as they did, and
-    its hold is its own.
-    """
-    fused = Reading.read(VirtualPosition(605.5, 340.0, PositionSource.FUSED), 3.0)
-    fusion = _Fusion(fused)
-    data = _provided(pipe, fusion=fusion)
-    emitted = mocker.Mock()
-
-    sampling = PositionReader(
-        object(),
-        emitted,
-        fusion=lambda: data.read(POSITION_FUSION),
-        minimap=lambda: data.read(MINIMAP_READING),
-        frame=lambda: data.read(FRAME),
-    )
-
-    assert sampling() == fused
-    [(event, _)] = [call.args for call in emitted.call_args_list]
-    assert event == POSITION_READ
-    assert fusion.reads == 1
+def test_the_trial_runner_samples_the_observations_position() -> None:
+    """`TrialRunner` held a `PositionReader` of its own for each sample; it
+    takes the next Observation's position instead (#706), and reads no
+    fusion of its own."""
+    assert OBSERVATION in TrialRunner.reads
+    assert POSITION_FUSION not in TrialRunner.reads

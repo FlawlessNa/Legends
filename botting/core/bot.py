@@ -150,7 +150,8 @@ class Bot(ABC):
 
         Assembly happens before the start barrier, so a Bot wired wrong is
         refused before any bot starts. The Supervisor then runs the
-        DecisionMakers' loops until the Bot ends.
+        DecisionMakers' loops until the Bot ends, beside the task of each
+        Provider that runs one (`Provider.run`).
         :raises StartupRefused: as `assemble` does.
         """
         self._bot = asyncio.current_task()
@@ -161,7 +162,16 @@ class Bot(ABC):
         await asyncio.to_thread(self.barrier.wait)
 
         assert self.supervisor is not None, "assemble() builds the Supervisor"
-        await self.supervisor.run()
+        runs = [provider for provider in self._providers() if provider.runs()]
+        if not runs:
+            await self.supervisor.run()
+            return
+        # A Provider's task runs beside the DecisionMakers, and ends with them:
+        # one that raises ends the Bot, as a DecisionMaker's loop does.
+        async with asyncio.TaskGroup() as group:
+            for provider in runs:
+                group.create_task(provider.run(), name=f"{provider} - run")
+            await self.supervisor.run()
 
     def assemble(self) -> None:
         """

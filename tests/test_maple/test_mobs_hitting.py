@@ -3,8 +3,8 @@
 what it declares, which attack a decision casts and which way it faces, the
 cast it sends, and the order a decision takes its turn in.
 
-A decision runs against stand-ins for its keys, its gate and the detections:
-no game client, no Manager, no Main Process. The attacks are the swordsman's,
+A decision runs against stand-ins for its keys, its gate and the Observation
+it takes its mobs from (#706): no game client, no Manager, no Main Process. The attacks are the swordsman's,
 armed on `test_reach`'s fixture (`swordOL`'s real boxes), so Power Strike and
 Slash Blast reach (-73, -30) -> (-22, -16) facing left.
 """
@@ -31,27 +31,33 @@ from botting.core.supervisor import resolve_cancels
 from botting.models_abstractions import base_skill
 from botting.utilities import Box
 from maple.bots.training import TrainingBot
-from maple.decision_makers import Rotation, mobs_hitting
+from maple.decision_makers import Rotation
 from maple.decision_makers.mobs_hitting import PARTIAL_REACH_EVERY, MobsHitting
+from maple.decision_makers.perception import SeenMob
 from maple.decision_makers.providers import (
     ATTACKS,
     CHAT_READER,
     FACING,
-    FRAME,
     HANDLE,
     MOBS,
+    OBSERVATION,
     ON_SCREEN_POSITION,
     Attack,
     Facing,
+    PerceptionProvider,
 )
-from maple.decision_makers.providers.on_screen import OnScreenPositionProvider
 from maple.launchers.profile import ProfileError
 from maple.model.characters.reach import armed
 from maple.telemetry_events import (
+    COMBAT_IN_REACH,
+    COMBAT_IN_SIGHT,
     COMBAT_LOOKED,
     COMBAT_MOBS_HIT,
     COMBAT_PARTIAL_REACH,
+    InReachPayload,
+    InSightPayload,
 )
+from tests.test_maple.serving import observed
 from tests.test_maple.test_reach import (
     CATALOGUE,
     HEAL,
@@ -113,8 +119,9 @@ def test_it_reads_the_attacks_and_the_on_screen_position_and_cancels_the_rotatio
     assert resolve_cancels([MobsHitting])[MobsHitting] == {Rotation}
 
 
-def test_the_on_screen_position_is_its_providers() -> None:
-    assert ON_SCREEN_POSITION.provider is OnScreenPositionProvider
+def test_the_on_screen_position_is_the_observations() -> None:
+    assert ON_SCREEN_POSITION.provider is PerceptionProvider
+    assert OBSERVATION in MobsHitting.reads
 
 
 # --- stand-ins ------------------------------------------------------------------
@@ -174,57 +181,58 @@ class _Hitting:
     ) -> None:
         self.log: list[str] = []
         self.events: list[tuple[str, dict[str, Any]]] = []
+        #: Each record's Correlation ID: its decision's, as `emit` stamps it.
+        self.ids: list[tuple[str, str | None]] = []
         self.clock = _Clock()
         self.pipe = _Pipe(self.log)
         self.mobs = list(mobs)
         hitting = MobsHitting({}, BotData(IGN), self.pipe, clock=self.clock)  # pyright: ignore[reportArgumentType] - stand-ins
         hitting.attacks = attacks
         hitting.gate = _Gate(self.log)  # pyright: ignore[reportAttributeAccessIssue] - a stand-in
-        chat = mocker.Mock()
-        chat.region.return_value = (
-            None
-            if chat_top is None
-            else Box(left=0, right=800, top=chat_top, bottom=600)
-        )
         width, height = client
-        values: dict[Key[Any], object] = {
+        frame = SimpleNamespace(
+            pixels=np.zeros((height, width, 3), np.uint8),
+            client_size=client,
+            origin=CLIENT_ORIGIN,
+            captured_at=FRAME_AT,
+        )
+
+        def observation() -> object:
+            self.log.append("observe")
+            return observed(
+                frame,
+                play_area=Box(
+                    left=0,
+                    right=width,
+                    top=0,
+                    bottom=height if chat_top is None else chat_top,
+                ),
+                on_screen=None if on_screen is None else tuple(on_screen),
+                on_rope=on_ladder,
+                mobs=tuple(SeenMob(mob) for mob in self.mobs),
+            )
+
+        values: dict[Key[Any], Any] = {
             HANDLE: 7,
-            FRAME: SimpleNamespace(
-                pixels=np.zeros((height, width, 3), np.uint8),
-                client_size=client,
-                origin=CLIENT_ORIGIN,
-                captured_at=FRAME_AT,
-            ),
+            OBSERVATION: observation,
             MOBS: (),
-            CHAT_READER: chat,
+            CHAT_READER: mocker.Mock(),
             ON_SCREEN_POSITION: on_screen,
             FACING: facing,
             ATTACKS: attacks,
         }
-        hitting.read = lambda key: values[key]
+        hitting.read = lambda key: values[key]() if key is OBSERVATION else values[key]
         hitting.peek = lambda key: None
 
         def emit(event: str, payload: Any, *args: object, **kwargs: object) -> None:  # noqa: ANN401 - any payload
             self.events.append((event, payload))
+            self.ids.append((event, hitting.correlation_id))
 
         hitting.emit = emit  # pyright: ignore[reportAttributeAccessIssue] - records
-
-        def ladder() -> bool:
-            self.log.append("ladder")
-            return on_ladder
-
-        def detect(*args: object, **kwargs: object) -> list[Sequence[int]]:
-            self.log.append("detect")
-            return list(self.mobs)
-
-        hitting._currently_on_ladder = ladder  # pyright: ignore[reportPrivateUsage]
-        mocker.patch.object(
-            mobs_hitting, "get_mobs_positions_in_img", side_effect=detect
-        )
         self.dm = hitting
 
-    def decide(self) -> None:
-        self.dm.correlation_id = "decision"
+    def decide(self, correlation_id: str = "decision") -> None:
+        self.dm.correlation_id = correlation_id
         asyncio.run(self.dm._decide())  # pyright: ignore[reportPrivateUsage]
 
     @property
@@ -246,14 +254,14 @@ class _Hitting:
 # --- the turn -------------------------------------------------------------------
 
 
-def test_a_decision_waits_for_the_gate_checks_the_ladder_detects_once_then_sends(
+def test_a_decision_waits_for_the_gate_takes_one_observation_then_sends(
     mocker: MockerFixture,
 ) -> None:
     hitting = _Hitting(mocker, mobs=[left_mob(340)])
 
     hitting.decide()
 
-    assert hitting.log == ["enter", "ladder", "detect", "send"]
+    assert hitting.log == ["enter", "observe", "send"]
 
 
 def test_the_cast_cancels_the_rotation_and_leaves_the_gate_from_main_process(
@@ -280,12 +288,12 @@ def test_the_cast_cancels_the_rotation_and_leaves_the_gate_from_main_process(
 @pytest.mark.parametrize(
     ("hitting_with", "expected"),
     [
-        ({"on_ladder": True}, ["enter", "ladder", "leave"]),
-        ({"mobs": []}, ["enter", "ladder", "detect", "leave"]),
-        ({"mobs": [left_mob(340)], "on_screen": None}, ["enter", "ladder", "leave"]),
+        ({"on_ladder": True, "mobs": [left_mob(340)]}, ["enter", "observe", "leave"]),
+        ({"mobs": []}, ["enter", "observe", "leave"]),
+        ({"mobs": [left_mob(340)], "on_screen": None}, ["enter", "observe", "leave"]),
         (
             {"mobs": [left_mob(340)], "client": (3000, 2000)},
-            ["enter", "ladder", "leave"],
+            ["enter", "observe", "leave"],
         ),
     ],
     ids=["on a ladder", "no mob", "no character box", "no known play area"],
@@ -309,7 +317,7 @@ def test_the_last_box_found_is_used_when_this_read_finds_none(
 
     hitting.decide()
 
-    assert hitting.log == ["enter", "ladder", "detect", "send"]
+    assert hitting.log == ["enter", "observe", "send"]
 
 
 def test_on_start_frees_the_gate(mocker: MockerFixture) -> None:
@@ -537,6 +545,9 @@ def test_mobs_hit_names_the_attack_and_each_counted_mobs_box_from_the_feet(
             {"left": -50, "top": -50, "right": -40, "bottom": 0},
         ],
         "frame_at": FRAME_AT,
+        # The first decision that saw them in reach and in sight: this one.
+        "in_reach": "decision",
+        "in_sight": "decision",
         **ANCHOR,
     }
 
@@ -632,3 +643,81 @@ def test_a_decision_that_casts_records_no_look(mocker: MockerFixture) -> None:
 
     assert hitting.cast_skill() == "Power Strike"
     assert not hitting.emitted(COMBAT_LOOKED)
+
+
+# --- in sight, in reach (#706) ----------------------------------------------------
+
+
+def test_the_first_decisions_to_see_mobs_and_to_reach_them_are_named_by_the_cast(
+    mocker: MockerFixture,
+) -> None:
+    """
+    `combat.in_sight` on the first decision with a mob on screen, and
+    `combat.in_reach` on the first with an attack to choose, each after one
+    without; the first cast that follows carries both their Correlation IDs.
+    """
+    hitting = _Hitting(mocker, mobs=[left_mob(200)])  # on screen, out of reach
+
+    hitting.decide("d1")
+    hitting.mobs = [left_mob(340)]
+    hitting.decide("d2")
+    hitting.decide("d3")
+
+    assert [i for i in hitting.ids if i[0] != COMBAT_LOOKED] == [
+        (COMBAT_IN_SIGHT, "d1"),
+        (COMBAT_IN_REACH, "d2"),
+        (COMBAT_MOBS_HIT, "d2"),
+        (COMBAT_MOBS_HIT, "d3"),
+    ]
+    first, again = hitting.emitted(COMBAT_MOBS_HIT)
+    assert (first["in_reach"], first["in_sight"]) == ("d2", "d1")
+    assert (again["in_reach"], again["in_sight"]) == (None, None), "named once"
+
+
+def test_a_decision_with_nothing_in_sight_starts_both_runs_over(
+    mocker: MockerFixture,
+) -> None:
+    hitting = _Hitting(mocker, mobs=[left_mob(340)])
+    hitting.decide("d1")
+    hitting.mobs = []
+    hitting.decide("d2")
+    hitting.mobs = [left_mob(340)]
+
+    hitting.decide("d3")
+
+    assert hitting.emitted(COMBAT_IN_SIGHT) == [
+        {"mobs": 1, "frame_at": FRAME_AT},
+        {"mobs": 1, "frame_at": FRAME_AT},
+    ]
+    assert [i for i in hitting.ids if i[0] == COMBAT_IN_REACH] == [
+        (COMBAT_IN_REACH, "d1"),
+        (COMBAT_IN_REACH, "d3"),
+    ]
+    _, last = hitting.emitted(COMBAT_MOBS_HIT)
+    assert (last["in_reach"], last["in_sight"]) == ("d3", "d3")
+
+
+def test_on_a_rope_mobs_are_in_sight_and_none_in_reach(mocker: MockerFixture) -> None:
+    hitting = _Hitting(mocker, mobs=[left_mob(340)], on_ladder=True)
+
+    hitting.decide()
+
+    assert [kind for kind, _ in hitting.events] == [COMBAT_IN_SIGHT]
+
+
+def test_in_reach_and_in_sight_carry_their_payloads(mocker: MockerFixture) -> None:
+    hitting = _Hitting(mocker, mobs=[left_mob(330), left_mob(350)])
+
+    hitting.decide()
+
+    [sight] = hitting.emitted(COMBAT_IN_SIGHT)
+    [reach] = hitting.emitted(COMBAT_IN_REACH)
+    assert set(sight) == InSightPayload.__required_keys__
+    assert set(reach) == InReachPayload.__required_keys__
+    assert sight == {"mobs": 2, "frame_at": FRAME_AT}
+    assert reach == {
+        "attack": "Power Strike",
+        "mob_count": 2,
+        "frame_at": FRAME_AT,
+        **ANCHOR,
+    }
