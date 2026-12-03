@@ -7,7 +7,9 @@ import numpy as np
 
 from botting.visuals import InGameDetectionVisuals
 
-DEBUG = True
+#: Draws each detection in its own window. Off: `maple`'s live view shows the
+#: detections (#693).
+DEBUG = False
 
 
 class BaseMob(InGameDetectionVisuals, ABC):

@@ -372,7 +372,7 @@ _WHITE = (240, 240, 240)
 type Image = NDArray[np.uint8]
 
 
-def _base(canvas: Sprite, factor: int) -> Image:
+def map_base(canvas: Sprite, factor: float) -> Image:
     """The canvas over a dark ground, enlarged, padded to `MIN_WINDOW`."""
     rgba = canvas.rgba
     alpha = rgba[:, :, 3:4].astype(np.float32) / 255
@@ -489,7 +489,7 @@ def choose_hunting_area(
     """
     height, width = canvas.rgba.shape[:2]
     picker = HuntingAreaPicker(world_map, (width, height), folder)
-    base = _base(canvas, picker.factor)
+    base = map_base(canvas, picker.factor)
     drag: list[tuple[int, int]] = []
 
     def mouse(event: int, x: int, y: int, _flags: int, _param: object) -> None:
@@ -507,7 +507,7 @@ def choose_hunting_area(
         raise NoDisplay(f"no window can be opened here: {error}") from error
     try:
         cv2.setMouseCallback(TITLE, mouse)
-        _place(base.shape[1], base.shape[0], handle)
+        place_window(TITLE, base.shape[1], base.shape[0], handle)
         last = 0.0
         while not picker.finished:
             if time.monotonic() - last >= REFRESH:
@@ -535,7 +535,8 @@ def _check_display() -> None:
         raise NoDisplay("there is no display")
 
 
-def _place(width: int, height: int, handle: int | None) -> None:
+def place_window(title: str, width: int, height: int, handle: int | None) -> None:
+    """Put window `title`, of that size, beside the client (`placed_beside`)."""
     from maple.window_placement import client_rect, screen_size, work_area
 
     client = None
@@ -545,7 +546,7 @@ def _place(width: int, height: int, handle: int | None) -> None:
         except win32gui.error:  # the client closed: place it with no client
             client = None
     x, y = placed_beside(client, (width, height), screen_size(), work_area())
-    cv2.moveWindow(TITLE, x, y)
+    cv2.moveWindow(title, x, y)
 
 
 # --- the standalone entry point ------------------------------------------------

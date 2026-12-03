@@ -21,6 +21,7 @@ class TrainingBot(MapleBot):
             decision_makers.CheckMobsStillSpawn,
             decision_makers.CheckStillInMap,
             decision_makers.ChatReplies,
+            decision_makers.LiveView,
         ]
         if self.rotation == "hunting_area":
             makers.append(decision_makers.AreaWatch)
