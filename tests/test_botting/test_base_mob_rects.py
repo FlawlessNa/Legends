@@ -33,5 +33,5 @@ class _ContourMob(BaseMob):
 
 def test_the_contour_path_returns_x1_y1_x2_y2() -> None:
     image = np.zeros((100, 100, 3), np.uint8)
-    mobs = _ContourMob().get_onscreen_mobs(image, 0, debug=False)
+    mobs = _ContourMob().get_onscreen_mobs(image, 0)
     assert mobs == ((10, 20, 40, 60),)

@@ -85,7 +85,7 @@ class CheckMobsStillSpawn(DecisionMaker):
         self._last_valid_detection = time.perf_counter() + 10.0
 
     async def _decide(self) -> None:
-        mob_count = self._mob_count(debug=True)
+        mob_count = self._mob_count()
 
         # Enough mobs, reset timer
         if mob_count >= self._alert_threshold:
@@ -189,19 +189,18 @@ class CheckMobsStillSpawn(DecisionMaker):
 
     async def _rotate_until_mobs_detected(self) -> None:
         while True:
-            mob_count = self._mob_count(debug=False)
+            mob_count = self._mob_count()
             logger.debug("%s sees %s mob(s).", self.data.ign, mob_count)
             if mob_count >= self._alert_threshold:
                 break
             await asyncio.sleep(0.5)
 
-    def _mob_count(self, *, debug: bool) -> int:
+    def _mob_count(self) -> int:
         """How many of the map's mobs the current frame shows."""
         return mob_count_in_img(
             self.read(FRAME).pixels,
             self.read(MOBS),
             self.read(HANDLE),
-            debug=debug,
         )
 
     def _chat_shown(self) -> bool | None:

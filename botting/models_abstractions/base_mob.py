@@ -7,10 +7,6 @@ import numpy as np
 
 from botting.visuals import InGameDetectionVisuals
 
-#: Draws each detection in its own window. Off: `maple`'s live view shows the
-#: detections (#693).
-DEBUG = False
-
 
 class BaseMob(InGameDetectionVisuals, ABC):
     """
@@ -48,7 +44,6 @@ class BaseMob(InGameDetectionVisuals, ABC):
         handle: int,  # must be provided if detection model is used
         threshold: float | None = None,
         mask: np.ndarray | None = None,
-        debug: bool = True,
     ) -> tuple[tuple[int, int, int, int], ...]:
         """
         Returns a list of tuples of the coordinates for each mob found on-screen.
@@ -56,9 +51,7 @@ class BaseMob(InGameDetectionVisuals, ABC):
         :return: Coordinates are, in order, x1, y1, x2, y2 on both paths.
         """
         if self.detection_model is not None:
-            detections = self.run_detection_model(
-                handle, image, threshold, debug=DEBUG, mask=mask
-            )
+            detections = self.run_detection_model(handle, image, threshold)
             res = self.extract_results(detections, mask=mask)
             return res
 
@@ -68,8 +61,6 @@ class BaseMob(InGameDetectionVisuals, ABC):
                 processed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
             )
             try:
-                if DEBUG and debug:
-                    _debug(image, list(self._filter(contours)))
                 return tuple(
                     (x, y, x + w, y + h)
                     for x, y, w, h in map(cv2.boundingRect, self._filter(contours))
@@ -85,11 +76,3 @@ class BaseMob(InGameDetectionVisuals, ABC):
         """
         multiplier = self._multiplier if self.detection_model is None else 1
         return round(len(self.get_onscreen_mobs(image, handle, **kwargs)) / multiplier)
-
-
-def _debug(image: np.ndarray, contours: Sequence[np.ndarray]) -> None:
-    # Draw all contours
-    if contours:
-        cv2.drawContours(image, contours, -1, (0, 255, 255), 4)
-    cv2.imshow("_DEBUG_ BaseMob.get_onscreen_mobs", image)
-    cv2.waitKey(1)

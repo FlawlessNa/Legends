@@ -23,8 +23,6 @@ from maple.screen.position.characters import (
 
 from .own_character import Candidate, NameTagReader, OwnCharacterPicker
 
-DEBUG = True
-
 
 class Character(BaseCharacter, ABC):
     """
@@ -167,9 +165,7 @@ class Character(BaseCharacter, ABC):
                 mask[region.top : region.bottom, region.left : region.right] = 0
 
         if self.detection_model is not None:
-            detections = self.run_detection_model(
-                handle, image, acceptance_threshold, debug=DEBUG
-            )
+            detections = self.run_detection_model(handle, image, acceptance_threshold)
             kept = self._own_character_picker.pick(
                 image, self._character_candidates(detections, mask)
             )
@@ -182,11 +178,6 @@ class Character(BaseCharacter, ABC):
             found = self._run_detection_methods(image, "single")
             if found:
                 detection_res = found[0]
-                if DEBUG and detection_res is not None:
-                    x, y, w, h = detection_res
-                    cv2.rectangle(image, (x, y), (x + w, y + h), (0, 0, 255), 3)
-                    cv2.imshow("Detection", image)
-                    cv2.waitKey(1)
 
         res: Sequence[int] | None = None
         if self.detection_model is not None and self._detection_methods is not None:
