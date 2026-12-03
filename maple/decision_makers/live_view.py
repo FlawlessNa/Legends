@@ -16,6 +16,7 @@ frame's width and at most `MAP_SHARE` of its height (maps are mostly wide), with
 
 It only peeks at what the others last read (`observes`): no capture, no
 minimap read and no model pass of its own, and never a key or a mouse event.
+Its window never takes the foreground (`never_in_front`).
 The frame stutters at the pace detections run, which is fine. The drawing is
 `MapPanel.draw` and `compose`, which call no window.
 """
@@ -31,6 +32,8 @@ from typing import TYPE_CHECKING, Final
 
 import cv2
 import numpy as np
+import win32con
+import win32gui
 
 from botting import PARENT_LOG
 from botting.core import BotData, DecisionMaker
@@ -192,6 +195,28 @@ def _widened(image: Image, width: int) -> Image:
     return np.hstack([image, pad])
 
 
+def never_in_front(title: str, client: int) -> None:
+    """
+    Keep window `title` from ever taking the foreground (`WS_EX_NOACTIVATE`),
+    and hand it back to the client, which its creation took it from. The bot's
+    frames are refused while the client isn't in front, and its keys go to the
+    window in front: the first live run lost both to this window (#693).
+    """
+    window = win32gui.FindWindow(None, title)
+    if not window:
+        return
+    style = win32gui.GetWindowLong(window, win32con.GWL_EXSTYLE)
+    win32gui.SetWindowLong(
+        window, win32con.GWL_EXSTYLE, style | win32con.WS_EX_NOACTIVATE
+    )
+    try:
+        win32gui.SetForegroundWindow(client)
+    except win32gui.error as error:
+        # Windows can refuse it; the controller brings the client to the front
+        # before its next keys, as it always does.
+        logger.debug("The client could not be put back in front: %s", error)
+
+
 class LiveView(DecisionMaker):
     """Draws the live view every `REFRESH` s; see the module docstring."""
 
@@ -257,10 +282,12 @@ class LiveView(DecisionMaker):
                     self.peek(AREA_STRETCHES) or (),
                 ),
             )
-        cv2.imshow(TITLE, image)
         if not self._placed:
             self._placed = True
+            cv2.namedWindow(TITLE, cv2.WINDOW_AUTOSIZE)
+            never_in_front(TITLE, handle)
             place_window(TITLE, image.shape[1], image.shape[0], handle)
+        cv2.imshow(TITLE, image)
         cv2.waitKey(1)
 
     def _map_panel(self, width: int, max_height: int) -> MapPanel | None:

@@ -374,16 +374,15 @@ class InGameDetectionVisuals(InGameBaseVisuals, ABC):
         cache_id: int,
         image: np.ndarray,
         threshold: float | None = None,
-        debug: bool = False,
-        mask: np.ndarray | None = None,
     ) -> Results:
         """
-        Run the detection model on the image, and cache the result.
+        Run the detection model on the image, and cache the result. Nothing is
+        drawn: `last_plot` gives the last result drawn, for whoever shows it
+        (`maple`'s live view, #693).
 
         Each call emits `detection.pass` (#699): a cache hit, or the model run's
         time, measured around the call that already returns the result, with no
         device synchronisation added.
-        # TODO - Consider debugging mode here with res.plot()
         # TODO - Try to reduce iou for less overlapping.
         """
         threshold = threshold or cls.DEFAULT_THRESHOLD
@@ -421,24 +420,6 @@ class InGameDetectionVisuals(InGameBaseVisuals, ABC):
             "elapsed_ms": elapsed_ms,
         }
         emit_event(None, DETECTION_PASS, detected, logger_name=__name__)
-        if debug:
-            res = InGameDetectionVisuals._prediction_cache[cache_id].plot()
-            if mask is not None:
-                # Find contours in the mask
-                mask = cv2.cvtColor(mask, cv2.COLOR_BGR2GRAY)
-                thresh = cv2.threshold(mask, 0, 255, cv2.THRESH_BINARY)[1]
-                contours, _ = cv2.findContours(
-                    thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
-                )
-                if contours:
-                    # Get the bounding box of the largest contour
-                    x, y, w, h = cv2.boundingRect(max(contours, key=cv2.contourArea))
-                    # Draw a rectangle on res using the bounding box coordinates
-                    cv2.rectangle(res, (x, y), (x + w, y + h), (0, 0, 0), 2)
-
-            cv2.imshow("Detection Model", res)
-            cv2.waitKey(1)
-
         return InGameDetectionVisuals._prediction_cache[cache_id]
 
     @classmethod
