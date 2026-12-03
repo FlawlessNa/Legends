@@ -41,6 +41,7 @@ from botting.core.supervisor import (
 from botting.logging_config import producer_logger_name
 from botting.telemetry_events import (
     DECISION_CRASHED,
+    DECISION_CYCLE,
     DECISION_PAUSED,
     DECISION_RESUMED,
 )
@@ -277,7 +278,10 @@ async def _eventually(predicate: Callable[[], bool], timeout: float = 5.0) -> bo
 def emitted(
     mocker: MockerFixture,
 ) -> list[tuple[str | None, str, Mapping[str, object]]]:
-    """Every Telemetry Record the DecisionMakers and the Supervisor emit."""
+    """
+    Every Telemetry Record the DecisionMakers and the Supervisor emit, but each
+    decision's own `decision.cycle` (`test_loop_telemetry.py`).
+    """
     records: list[tuple[str | None, str, Mapping[str, object]]] = []
 
     def record(
@@ -286,7 +290,8 @@ def emitted(
         payload: Mapping[str, object] | None = None,
         logger_name: str | None = None,
     ) -> None:
-        records.append((correlation_id, event_type, dict(payload or {})))
+        if event_type != DECISION_CYCLE:
+            records.append((correlation_id, event_type, dict(payload or {})))
 
     mocker.patch("botting.core.decision_maker.emit_event", side_effect=record)
     mocker.patch("botting.core.supervisor.emit_event", side_effect=record)

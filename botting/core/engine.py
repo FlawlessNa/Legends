@@ -15,6 +15,7 @@ from botting.utilities import (
 from .action_data import ActionRequest
 from .bot import Bot
 from .errors import DecisionMakerCrashed
+from .loop_lag import probe_loop_lag
 
 logger = logging.getLogger(__name__)
 _DEBUG_TIMEOUT_ = None  # None to run infinitely. Otherwise, this stops the engine
@@ -133,6 +134,10 @@ class _ChildProcessEngine:
         assert task is not None, "asyncio.run runs this as a task"
         task.set_name(f"MainTask - {self}")
         install_loop_diagnostics(debug=bool(self.metadata.get("debug")))
+        # Never awaited: it runs beside the Bots and stops with the Engine.
+        lag_probe = asyncio.create_task(
+            probe_loop_lag(str(self)), name=f"LoopLag - {self}"
+        )
         try:
             for bot in self.bots:
                 bot.child_init(self.pipe, self.barrier)
@@ -184,6 +189,7 @@ class _ChildProcessEngine:
             raise
 
         finally:
+            lag_probe.cancel()
             if not self.pipe.closed:
                 logger.info("%s is sending None and closing pipe", self)
                 self.pipe.send(None)

@@ -1,0 +1,305 @@
+"""
+The real-time loop's records (#699): `decision.cycle` from every decision loop,
+`engine.loop_lag` from each Engine's probe, and `detection.pass` from every
+detection model call.
+
+Everything is faked: no Session, no model, no client. What cannot be checked
+here is their volume and cost in a live Session, nor that the probe doesn't
+itself delay the loop.
+"""
+
+import asyncio
+from collections.abc import Mapping
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+from ultralytics.engine.results import Results
+
+from botting.core import decision_maker as decision_maker_module
+from botting.core import engine as engine_module
+from botting.core import loop_lag
+from botting.core.action_data import ActionRequest
+from botting.core.decision_maker import DecisionMaker
+from botting.core.engine import Engine
+from botting.core.errors import DecisionMakerCrashed
+from botting.telemetry_events import (
+    DECISION_CYCLE,
+    DETECTION_PASS,
+    ENGINE_LOOP_LAG,
+)
+from botting.visuals import in_game_visuals
+from botting.visuals.in_game_visuals import InGameDetectionVisuals
+
+Emitted = list[tuple[str, dict[str, Any], str | None]]
+
+
+class _Clock:
+    """Seconds only the test moves."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _Pipe:
+    def __init__(self) -> None:
+        self.sent: list[object] = []
+
+    def send(self, item: object) -> None:
+        self.sent.append(item)
+
+
+# --- decision.cycle --------------------------------------------------------------
+
+
+class _Maker(DecisionMaker):
+    """A DecisionMaker with no Session, whose decisions are the test's steps."""
+
+    def __init__(self, *steps: Any) -> None:  # noqa: ANN401 - async callables  # pyright: ignore[reportMissingSuperCall] - no Session
+        self.correlation_id = None
+        self._cycles = {}
+        self._throttle = None
+        self._logger_name = __name__
+        self.data = SimpleNamespace(ign="Bot")  # pyright: ignore[reportAttributeAccessIssue] - its repr's
+        self.pipe = _Pipe()  # pyright: ignore[reportAttributeAccessIssue] - a stand-in
+        self.records: Emitted = []
+        self._steps = iter(steps)
+
+    def emit(
+        self,
+        event_type: str,
+        payload: Mapping[str, Any] | None = None,
+        correlation_id: str | None = None,
+    ) -> None:
+        self.records.append(
+            (event_type, dict(payload or {}), correlation_id or self.correlation_id)
+        )
+
+    async def _decide(self) -> None:
+        await next(self._steps)(self)
+
+    def cycles(self) -> list[tuple[dict[str, Any], str | None]]:
+        return [(p, cid) for kind, p, cid in self.records if kind == DECISION_CYCLE]
+
+
+def _request() -> ActionRequest:
+    async def nothing() -> None:
+        pass
+
+    return ActionRequest("Bot - x", nothing, ign="Bot")
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    clock = _Clock()
+    monkeypatch.setattr(decision_maker_module, "time", SimpleNamespace(monotonic=clock))
+    return clock
+
+
+def test_each_decision_records_its_maker_start_time_and_whether_it_sent(
+    clock: _Clock,
+) -> None:
+    async def sends(maker: _Maker) -> None:
+        clock.now += 0.012
+        maker.send(_request())
+
+    async def holds(maker: _Maker) -> None:
+        clock.now += 0.003
+
+    async def stops(maker: _Maker) -> None:
+        raise asyncio.CancelledError
+
+    maker = _Maker(sends, holds, stops)
+
+    asyncio.run(maker._decision_loop("loop", maker._decide))
+
+    (first, first_id), (second, second_id) = maker.cycles()
+    assert first == {
+        "decision_maker": "_Maker",
+        "started": 100.0,
+        "elapsed_ms": 12.0,
+        "sent": True,
+    }
+    assert second == {
+        "decision_maker": "_Maker",
+        "started": 100.012,
+        "elapsed_ms": 3.0,
+        "sent": False,
+    }
+    # Each carries its own decision's Correlation ID, the one its request got.
+    [request] = maker.pipe.sent  # pyright: ignore[reportAttributeAccessIssue] - the stand-in's
+    assert isinstance(request, ActionRequest)
+    assert first_id == request.correlation_id
+    assert second_id not in (None, first_id)
+    # The cancelled third decision is not recorded, and leaves nothing in flight.
+    assert maker._cycles == {}
+
+
+def test_a_decision_that_raises_is_recorded_before_the_crash(clock: _Clock) -> None:
+    async def raises(maker: _Maker) -> None:
+        clock.now += 0.5
+        raise ValueError("broken")
+
+    maker = _Maker(raises)
+
+    with pytest.raises(DecisionMakerCrashed):
+        asyncio.run(maker._decision_loop("loop", maker._decide))
+
+    [(cycle, _)] = maker.cycles()
+    assert cycle["elapsed_ms"] == 500.0
+    assert cycle["sent"] is False
+    assert maker.records[0][0] == DECISION_CYCLE
+
+
+def test_a_send_for_a_decision_already_over_marks_no_decision(clock: _Clock) -> None:
+    """A task an earlier decision started sends under that decision's id."""
+
+    async def sends_late(maker: _Maker) -> None:
+        maker.send(_request(), correlation_id="an earlier decision")
+
+    async def stops(maker: _Maker) -> None:
+        raise asyncio.CancelledError
+
+    maker = _Maker(sends_late, stops)
+
+    asyncio.run(maker._decision_loop("loop", maker._decide))
+
+    [(cycle, _)] = maker.cycles()
+    assert cycle["sent"] is False
+    assert maker._cycles == {}
+
+
+# --- engine.loop_lag -------------------------------------------------------------
+
+
+def test_the_probe_reports_each_window_s_median_and_max_lateness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = _Clock()
+    emitted: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        loop_lag,
+        "emit_event",
+        lambda cid, event_type, payload, logger_name: emitted.append(
+            (event_type, dict(payload))
+        ),
+    )
+    # How late each sleep wakes, in seconds: two windows of 0.2 s at 0.05 s.
+    late = iter([0.0, 0.01, 0.002, 0.03, 0.0, 0.0, 0.0])
+
+    async def sleep(seconds: float) -> None:
+        try:
+            clock.now += seconds + next(late)
+        except StopIteration:
+            raise asyncio.CancelledError from None
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            loop_lag.probe_loop_lag(
+                "Engine(Bot)", interval=0.05, window=0.2, clock=clock, sleep=sleep
+            )
+        )
+
+    assert emitted[0] == (
+        ENGINE_LOOP_LAG,
+        {"engine": "Engine(Bot)", "median_ms": 6.0, "max_ms": 30.0, "samples": 4},
+    )
+    assert len(emitted) == 1  # the second window never filled
+
+
+def test_the_engine_runs_the_probe_and_stops_it_with_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probed: list[str] = []
+
+    async def probe(engine: str) -> None:
+        probed.append(engine)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            probed.append("stopped")
+            raise
+
+    monkeypatch.setattr(engine_module, "probe_loop_lag", probe)
+
+    class _MainPipe(_Pipe):
+        closed = False
+
+        def poll(self) -> bool:
+            return True
+
+        def recv(self) -> None:
+            return None  # Main Process says stop at once
+
+    engine: Any = object.__new__(Engine)
+    engine.pipe = _MainPipe()
+    engine.metadata = {"debug": False}
+    engine.bots = []
+    engine.bot_tasks = []
+    engine.main_listener = None
+    engine.barrier = None
+
+    async def run() -> None:
+        await engine._cycle_forever()
+        await asyncio.sleep(0)  # the cancellation reaches the probe
+
+    asyncio.run(run())
+
+    assert probed == ["Engine()", "stopped"]
+
+
+# --- detection.pass --------------------------------------------------------------
+
+
+class _Detected(InGameDetectionVisuals):
+    """A visual whose model is a stand-in that returns one empty result."""
+
+    def __init__(self) -> None:  # pyright: ignore[reportMissingSuperCall] - no model registry
+        pass
+
+    def _preprocess_img(self, image: np.ndarray) -> np.ndarray:
+        return image
+
+
+def test_a_model_run_and_a_cache_hit_each_record_a_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    emitted: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        in_game_visuals,
+        "emit_event",
+        lambda cid, event_type, payload, logger_name: emitted.append(
+            (event_type, dict(payload))
+        ),
+    )
+    image = np.zeros((40, 60, 3), np.uint8)
+    runs: list[int] = []
+
+    def model(img: np.ndarray, **kwargs: object) -> list[Results]:
+        runs.append(1)
+        return [Results(orig_img=img, path="", names={0: "_Detected"})]
+
+    monkeypatch.setattr(_Detected, "detection_model", model)
+    InGameDetectionVisuals.register_cache_id(4321)
+
+    _Detected.run_detection_model(4321, image)
+    _Detected.run_detection_model(4321, image)
+
+    assert len(runs) == 1
+    (kind, ran), (_, hit) = emitted
+    assert kind == DETECTION_PASS
+    assert ran["model"] == "_Detected"
+    assert (ran["width"], ran["height"]) == (60, 40)
+    assert ran["cached"] is False
+    assert isinstance(ran["elapsed_ms"], float)
+    assert hit == {
+        "model": "_Detected",
+        "width": 60,
+        "height": 40,
+        "cached": True,
+        "elapsed_ms": None,
+    }

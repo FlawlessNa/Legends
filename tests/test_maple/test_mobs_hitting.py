@@ -47,7 +47,11 @@ from maple.decision_makers.providers import (
 from maple.decision_makers.providers.on_screen import OnScreenPositionProvider
 from maple.launchers.profile import ProfileError
 from maple.model.characters.reach import armed
-from maple.telemetry_events import COMBAT_MOBS_HIT, COMBAT_PARTIAL_REACH
+from maple.telemetry_events import (
+    COMBAT_LOOKED,
+    COMBAT_MOBS_HIT,
+    COMBAT_PARTIAL_REACH,
+)
 from tests.test_maple.test_reach import (
     CATALOGUE,
     HEAL,
@@ -61,6 +65,8 @@ IGN = "Tester"
 CLIENT = (800, 600)
 #: Where the client's top left is on the screen.
 CLIENT_ORIGIN = (120, 40)
+#: When the decision's frame was captured, on the frames' clock.
+FRAME_AT = 1234.5
 #: The feet of `CHARACTER_BOX` and the origin, as the events anchor their offsets.
 ANCHOR = {"feet_x": 400.0, "feet_y": 300.0, "client_left": 120, "client_top": 40}
 #: The character's feet at (400, 300).
@@ -187,6 +193,7 @@ class _Hitting:
                 pixels=np.zeros((height, width, 3), np.uint8),
                 client_size=client,
                 origin=CLIENT_ORIGIN,
+                captured_at=FRAME_AT,
             ),
             MOBS: (),
             CHAT_READER: chat,
@@ -529,6 +536,7 @@ def test_mobs_hit_names_the_attack_and_each_counted_mobs_box_from_the_feet(
             {"left": -70, "top": -50, "right": -60, "bottom": 0},
             {"left": -50, "top": -50, "right": -40, "bottom": 0},
         ],
+        "frame_at": FRAME_AT,
         **ANCHOR,
     }
 
@@ -561,7 +569,7 @@ def test_partial_reach_doesnt_fire_for_a_mob_out_of_every_swing(
 
     hitting.decide()
 
-    assert not hitting.events
+    assert not hitting.emitted(COMBAT_PARTIAL_REACH)
 
 
 def test_partial_reach_doesnt_fire_for_a_skill_based_reach(
@@ -571,7 +579,7 @@ def test_partial_reach_doesnt_fire_for_a_skill_based_reach(
 
     hitting.decide()
 
-    assert not hitting.events
+    assert not hitting.emitted(COMBAT_PARTIAL_REACH)
 
 
 def test_partial_reach_fires_at_most_once_a_second(mocker: MockerFixture) -> None:
@@ -593,3 +601,34 @@ def test_a_decision_that_casts_reports_no_partial_reach(mocker: MockerFixture) -
 
     assert hitting.cast_skill() == "Power Strike"
     assert not hitting.emitted(COMBAT_PARTIAL_REACH)
+
+
+def test_a_decision_that_casts_nothing_records_what_it_looked_at(
+    mocker: MockerFixture,
+) -> None:
+    """`combat.looked` (#699): the frame's capture time, and every mob found."""
+    hitting = _Hitting(mocker, mobs=[left_mob(100, 200), (0, 0, 10, 10)])
+
+    hitting.decide()
+
+    assert not hitting.pipe.sent
+    assert hitting.emitted(COMBAT_LOOKED) == [{"frame_at": FRAME_AT, "mobs": 2}]
+
+
+def test_a_decision_that_finds_no_mob_still_records_that_it_looked(
+    mocker: MockerFixture,
+) -> None:
+    hitting = _Hitting(mocker, mobs=[])
+
+    hitting.decide()
+
+    assert hitting.emitted(COMBAT_LOOKED) == [{"frame_at": FRAME_AT, "mobs": 0}]
+
+
+def test_a_decision_that_casts_records_no_look(mocker: MockerFixture) -> None:
+    hitting = _Hitting(mocker, mobs=[left_mob(340)])
+
+    hitting.decide()
+
+    assert hitting.cast_skill() == "Power Strike"
+    assert not hitting.emitted(COMBAT_LOOKED)

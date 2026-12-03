@@ -37,6 +37,7 @@ from maple.decision_makers.providers import (
     MinimapProvider,
     PathingProvider,
 )
+from maple.decision_makers.providers.pathing import PlannedPath
 from maple.decision_makers.recovery import MovementRecovery
 from maple.decision_makers.rotation import Rotation
 from maple.model.mechanics.movement_mechanics_v2 import (
@@ -128,7 +129,8 @@ def _rotation(
         check=lambda now: log.append("check"), delivered=lambda count: None
     )
     rotation._pathing = SimpleNamespace(
-        compiler=lambda correlation_id: ("compiled for", correlation_id)
+        compiler=lambda correlation_id: ("compiled for", correlation_id),
+        planned_from=lambda: PlannedPath(None, 0.0, (50.0, 0.0)),
     )
     rotation.sent = []
 

@@ -35,6 +35,7 @@ from maple.decision_makers.providers import (
     OnScreenPositionProvider,
     PathingProvider,
 )
+from maple.decision_makers.providers.pathing import PlannedPath
 from maple.decision_makers.recovery import MovementRecovery
 from maple.decision_makers.rotation import Rotation
 from maple.model.mechanics.movement_mechanics_v2 import (
@@ -68,6 +69,8 @@ SENTINEL = (_MovementComponent(MovementTypes.END_OF_MOVEMENT, 0),)
 #: `canvas * 16 - 1000 + 8`, the marker moved down its 6 rows.
 FEET_AT_3_5 = (-944.0, -816.0)
 FEET_AT_20_5 = (-672.0, -816.0)
+#: When the frame of the read the fake Path was planned from was captured.
+READ_AT = 99.25
 
 
 def _fused(point: tuple[float, float]) -> Reading[VirtualPosition]:
@@ -94,6 +97,7 @@ def test_plan_started_payload_is_json_primitives() -> None:
         virtual_position=(np.float64(-944.04), np.float64(-832.0)),
         virtual_target=(np.int64(-832), np.int64(-832)),
         scale=16,
+        read_at=np.float64(12.5),
     )
 
     assert payload == {
@@ -108,6 +112,7 @@ def test_plan_started_payload_is_json_primitives() -> None:
         "from_vy": -832.0,
         "target_vx": -832.0,
         "target_vy": -832.0,
+        "read_at": 12.5,
     }
     json.dumps(payload)  # raises on any numpy scalar
     assert type(payload["from_x"]) is int
@@ -130,7 +135,13 @@ def test_plan_started_components_count_gestures_as_they_always_did() -> None:
     )
 
     payload = plan_started_payload(
-        plan, (0, 0), (1, 1), virtual_position=(0, 0), virtual_target=(16, 16), scale=16
+        plan,
+        (0, 0),
+        (1, 1),
+        virtual_position=(0, 0),
+        virtual_target=(16, 16),
+        scale=16,
+        read_at=0.0,
     )
 
     assert payload["components"] == [
@@ -342,7 +353,11 @@ class _Loop(Rotation):
             SimpleNamespace(check=lambda now: None, delivered=queue.Queue().put_nowait),
         )
         self._pathing = cast(
-            PathingProvider, SimpleNamespace(compiler=lambda correlation_id: _COMPILER)
+            PathingProvider,
+            SimpleNamespace(
+                compiler=lambda correlation_id: _COMPILER,
+                planned_from=lambda: PlannedPath(None, READ_AT, FEET_AT_3_5),
+            ),
         )
         self.sent: list[ActionRequest] = []
         self.emitted: list[tuple[str, Mapping[str, object]]] = []
@@ -395,6 +410,23 @@ def test_rotation_emits_plan_started_before_sending() -> None:
     assert (payload["target_vx"], payload["target_vy"]) == FEET_AT_20_5
     assert payload["components"] == [["WALK_RIGHT", 5], ["END_OF_MOVEMENT", 1]]
     assert payload["components_v"] == [["WALK_RIGHT", 80.0], ["END_OF_MOVEMENT", 0.0]]
+
+
+def test_plan_started_starts_where_the_path_was_planned_not_at_the_last_read() -> None:
+    """
+    A read newer than the Path's would log a start the Path never left from
+    (#699): the start, and its frame's time, are the Path's own.
+    """
+    loop = _Loop(emit_works=True)
+    override(loop.data, POSITION, update_function=lambda: _fused(FEET_AT_20_5))
+    loop.data.update_attribute(POSITION.name)
+
+    _decide(loop)
+
+    ((_, payload),) = loop.emitted
+    assert (payload["from_vx"], payload["from_vy"]) == FEET_AT_3_5
+    assert (payload["from_x"], payload["from_y"]) == (3, 5)
+    assert payload["read_at"] == READ_AT
 
 
 def test_the_action_request_is_the_same_with_telemetry_on_or_off() -> None:

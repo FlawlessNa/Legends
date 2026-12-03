@@ -17,6 +17,7 @@ the proof-of-concept trackers.
 - `toolkit/inspect_dataset.py`: Dataset annotation viewer: browse training images with their YOLO boxes.
 - `toolkit/live_detector.py`: Live object detection viewer: run a YOLO model on the client's window.
 - `toolkit/movement_attempts.py`: Count how many Attempts each Precision movement took, from a Session's telemetry.
+- `toolkit/movement_combat_report.py`: Report a Session's plans, direction keys, cycle times, loop lag, detection passes and reaction per cast, from its telemetry (#699).
 - `toolkit/movement_lab_sweep.py`: Run the movement lab's Invariants over the whole Corpus, and regenerate its goldens.
 - `toolkit/movement_playground.py`: Movement playground (#524): send the character to picked targets; it sends input.
 - `toolkit/movement_timeline.py`: Visualize a KeyboardInputWrapper as a Gantt-style key-hold timeline.

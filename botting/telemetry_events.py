@@ -22,7 +22,9 @@ events inverts the dependency. Areas here:
   are the records that close the Correlation ID chain: the DecisionMaker end
   says what was decided, and these say what became of it.
 * ``decision`` - one ``DecisionMaker`` gating another: Pauses, and the legacy
-  shim's disable and enable.
+  shim's disable and enable; and each decision's time (#699).
+* ``detection`` - a detection model's pass over an image (#699).
+* ``engine`` - an Engine's own event loop: how late it runs (#699).
 * ``key`` - a key going down or up at a client, from Main Process where it is
   sent (`botting/controller/inputs/key_times.py`, #538). One record per
   transition, typematic repeats left out; ``t`` is on the frames' clock
@@ -100,6 +102,21 @@ DECISION_RESUMED: Final = "decision.resumed"
 #: A DecisionMaker's decision loop raised: the DecisionMaker, the exception's type
 #: and its message. The Bot ends on it, with `DecisionMakerCrashed`.
 DECISION_CRASHED: Final = "decision.crashed"
+#: One decision of a decision loop returned or raised: which DecisionMaker, when
+#: it started, how long it took and whether it sent an Action. A cancelled one
+#: is not recorded. It carries the decision's Correlation ID (#699).
+DECISION_CYCLE: Final = "decision.cycle"
+
+# --- detection ------------------------------------------------------------
+#: A detection model was asked for an image's detections
+#: (`InGameDetectionVisuals.run_detection_model`): run, or served from its cache
+#: (#699). It carries no Correlation ID: the visuals do not know the decision.
+DETECTION_PASS: Final = "detection.pass"
+
+# --- engine ---------------------------------------------------------------
+#: Once a second per Engine: how late a probe that sleeps 50 ms in a loop on
+#: the Engine's event loop woke up, over that second (#699).
+ENGINE_LOOP_LAG: Final = "engine.loop_lag"
 
 # --- key ------------------------------------------------------------------
 #: A key went down at a client: a keydown for a key the Held-Keys Ledger did not
@@ -187,6 +204,47 @@ class DecisionCrashedPayload(TypedDict):
     decision_maker: str
     exception_type: str
     message: str
+
+
+class DecisionCyclePayload(TypedDict):
+    """``decision.cycle``: one decision, how long it took, and whether it sent."""
+
+    #: The DecisionMaker's class name.
+    decision_maker: str
+    #: ``time.monotonic()`` when the decision started, seconds: the clock frames
+    #: are captured on, and ``key.down``'s ``t``.
+    started: float
+    elapsed_ms: float
+    #: Whether the decision sent an Action through `DecisionMaker.send`.
+    sent: bool
+
+
+class DetectionPassPayload(TypedDict):
+    """``detection.pass``: which model, on what size of image, and its time."""
+
+    #: The `InGameDetectionVisuals` class the model was asked for.
+    model: str
+    width: int
+    height: int
+    #: Whether the cached result was served: the same image and threshold as
+    #: the cache's last run, so no model ran.
+    cached: bool
+    #: The model run's time, from its call to its result; null when ``cached``.
+    elapsed_ms: float | None
+
+
+class EngineLoopLagPayload(TypedDict):
+    """
+    ``engine.loop_lag``: over one second, how much later than asked the probe's
+    50 ms sleeps woke up. A callback that blocks the loop shows here as lag.
+    """
+
+    #: The Engine, as ``str(engine)`` names it.
+    engine: str
+    median_ms: float
+    max_ms: float
+    #: How many sleeps the second held.
+    samples: int
 
 
 class ActionFinishedPayload(TypedDict):
