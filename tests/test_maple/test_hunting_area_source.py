@@ -367,6 +367,22 @@ def test_it_keeps_its_destination_until_arrival_then_stands_and_looks_every_0_75
     assert [p["why"] for p in found.picked()] == ["mobs", "look_around"]
 
 
+def test_a_character_read_a_px_or_two_off_its_platform_still_stands_where_it_is(
+    scene: Any,  # noqa: ANN401
+) -> None:
+    """
+    #689, the second live run: fused reads sat 1 to 2 px below the platform's
+    line, outside `ON_STRETCH`, so the destination itself was served and the
+    character kept walking the last 0.3 to 18 px to it.
+    """
+    found = scene(mobs=[(200.0, 0.0), (220.0, 0.0), (240.0, 0.0)])
+    assert found.next() == (240.0, 0.0)
+
+    found.move((246.0, 1.8))
+
+    assert found.next() == (246.0, 1.8)
+
+
 def test_on_arrival_where_too_few_mobs_are_left_it_picks_again(scene: Any) -> None:  # noqa: ANN401
     found = scene(mobs=[(200.0, 0.0), (220.0, 0.0)])
     assert found.next() == (220.0, 0.0)
