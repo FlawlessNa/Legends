@@ -288,7 +288,7 @@ class Scene:
     # --- asking it ---
 
     def next(self) -> Point:
-        """`DESTINATION` refreshed, as `Rotation` refreshes it."""
+        """`DESTINATION` refreshed, as the Pilot's `target()` refreshes it."""
         return self.provider.data.refresh(DESTINATION)
 
     def target(self) -> Target:
@@ -399,10 +399,10 @@ def test_a_lone_mob_on_another_stretch_is_headed_for_where_the_reach_covers_it(
     assert found.picked() == [{"x": 239.0, "y": -167.0, "why": "mobs", "mobs": 1}]
     mob = (272.0, -233.0, 328.0, -167.0)
     assert fires(spot, [mob], RUN_ATTACKS, scale=(1.0, 1.0)) == (1, 1)
-    # Arrived a few px off, Power Strike still fires: it stands there, and no
-    # walk is planned (#689).
+    # Arrived a few px off, Power Strike still fires: the spot is kept, and the
+    # Pilot plans no walk to it (#689, #709).
     found.move((245.0, -167.0))
-    assert found.next() == (245.0, -167.0)
+    assert found.next() == (239.0, -167.0)
     assert len(found.picked()) == 1
 
 
@@ -525,7 +525,7 @@ def test_looking_around_an_area_all_on_screen_moves_on_from_the_cell_it_is_in(
 # --- when it picks ------------------------------------------------------------------
 
 
-def test_it_rescores_on_every_observation_stands_at_its_spot_and_drops_it_when_nothing_fires(
+def test_it_rescores_on_every_observation_keeps_its_spot_and_drops_it_when_nothing_fires(
     scene: Any,  # noqa: ANN401
 ) -> None:
     found = scene(mobs=[(200.0, 0.0), (220.0, 0.0), (240.0, 0.0)])
@@ -537,20 +537,19 @@ def test_it_rescores_on_every_observation_stands_at_its_spot_and_drops_it_when_n
     assert found.arrivals() == 0
 
     # Within 64 px: arrived, recorded once; the spot still reaches its three
-    # mobs, so the character stands there: where it is, so no walk is planned
-    # for the last 10 px (#689). Pushed a few px, it stands there.
+    # mobs, so it is kept, and the Pilot stops there (#709). Pushed a few px,
+    # it is kept.
     found.move((250.0, 0.0))
-    assert found.next() == (250.0, 0.0)
+    assert found.next() == (240.0, 0.0)
     assert found.target() == Target(
         (240.0, 0.0),
         "mobs",
         found.target().mobs,
         None,
         pytest.approx(3 / (10 / 125 + 1.0)),  # pyright: ignore[reportArgumentType]
-        stand=(250.0, 0.0),
     )
     found.move((255.0, 0.0))
-    assert found.next() == (255.0, 0.0)
+    assert found.next() == (240.0, 0.0)
     assert found.arrivals() == 1
     assert len(found.picked()) == 1  # no refresh that kept it said anything
 
@@ -561,20 +560,20 @@ def test_it_rescores_on_every_observation_stands_at_its_spot_and_drops_it_when_n
     assert [p["why"] for p in found.picked()] == ["mobs", "look_around"]
 
 
-def test_a_character_read_a_px_or_two_off_its_platform_still_stands_where_it_is(
+def test_a_character_read_a_px_or_two_off_its_platform_has_arrived(
     scene: Any,  # noqa: ANN401
 ) -> None:
     """
     #689, the second live run: fused reads sat 1 to 2 px below the platform's
-    line, outside `ON_STRETCH`, so the destination itself was served and the
-    character kept walking the last 0.3 to 18 px to it.
+    line. That is still an arrival, and the spot is kept.
     """
     found = scene(mobs=[(200.0, 0.0), (220.0, 0.0), (240.0, 0.0)])
     assert found.next() == (240.0, 0.0)
 
     found.move((246.0, 1.8))
 
-    assert found.next() == (246.0, 1.8)
+    assert found.next() == (240.0, 0.0)
+    assert found.arrivals() == 1
 
 
 def test_on_arrival_where_too_few_mobs_are_left_it_picks_again(scene: Any) -> None:  # noqa: ANN401

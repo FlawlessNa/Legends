@@ -14,7 +14,7 @@ from maple.decision_makers import (
     MobsHitting,
     MountFood,
     PetFood,
-    Rotation,
+    Pilot,
     SoloRebuff,
     SpeedPill,
     StateSnapshot,
@@ -31,7 +31,7 @@ PORTED = (
     ChatReplies,
     CheckMobsStillSpawn,
     TrialRunner,
-    Rotation,
+    Pilot,
     AbilityPointDistributor,
     StateSnapshot,
 )

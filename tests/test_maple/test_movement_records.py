@@ -11,33 +11,24 @@ import asyncio
 import json
 import math
 import queue
-import threading
-import time
 from collections.abc import Mapping
-from types import SimpleNamespace
 from typing import cast
 
 import numpy as np
 
-from botting.core import ActionRequest, BotData, TurnGate, WindowProvider
+from botting.core import BotData
 from botting.screen import Reading
 from maple.decision_makers import StateSnapshot
 from maple.decision_makers.providers import (
     DESTINATION,
-    HANDLE,
-    MOVEMENTS,
     ON_SCREEN_POSITION,
     POSITION,
     WORLD_MAP,
     DestinationProvider,
     MapProvider,
     MinimapProvider,
-    PathingProvider,
     PerceptionProvider,
 )
-from maple.decision_makers.providers.pathing import PlannedPath
-from maple.decision_makers.recovery import MovementRecovery
-from maple.decision_makers.rotation import Rotation
 from maple.model.mechanics.movement_mechanics_v2 import (
     MovementTypes,
     _MovementComponent,
@@ -45,7 +36,6 @@ from maple.model.mechanics.movement_mechanics_v2 import (
 from maple.model.world import WorldMap
 from maple.screen.position import PositionSource, VirtualPosition, marker_of_feet
 from maple.telemetry_events import (
-    MOVEMENT_PLAN_STARTED,
     MOVEMENT_TARGET_REACHED,
     STATE_SNAPSHOT,
     plan_started_payload,
@@ -62,15 +52,11 @@ PLAN = (
     _MovementComponent(MovementTypes.WALK_RIGHT, cast("int", np.int64(80))),
     _MovementComponent(MovementTypes.END_OF_MOVEMENT, 0),
 )
-#: A plan of nothing but the sentinel: nothing to send.
-SENTINEL = (_MovementComponent(MovementTypes.END_OF_MOVEMENT, 0),)
 
 #: Where a marker at canvas px (3, 5) puts the feet on `WORLD`, and (20, 5):
 #: `canvas * 16 - 1000 + 8`, the marker moved down its 6 rows.
 FEET_AT_3_5 = (-944.0, -816.0)
 FEET_AT_20_5 = (-672.0, -816.0)
-#: When the frame of the read the fake Path was planned from was captured.
-READ_AT = 99.25
 
 
 def _fused(point: tuple[float, float]) -> Reading[VirtualPosition]:
@@ -319,193 +305,6 @@ def test_state_snapshot_of_an_unsure_position_has_no_position() -> None:
 
     assert payload["x"] is None
     assert payload["vx"] is None
-
-
-# --- Rotation -----------------------------------------------------------------
-
-
-_COMPILER = object()
-
-
-class _Loop(Rotation):
-    """
-    A `Rotation` built without its Session: it reads the Bot's keys, served as
-    their Providers serve them, enters a gate that is always free, and keeps
-    what it sends and records.
-    """
-
-    def __init__(self, emit_works: bool) -> None:  # pyright: ignore[reportMissingSuperCall] - no Session
-        data = BotData("TestBot")
-        data.provide(HANDLE, object.__new__(WindowProvider), lambda: 1234)
-        data.provide(WORLD_MAP, object.__new__(MapProvider), lambda: WORLD)
-        data.provide(
-            DESTINATION, object.__new__(DestinationProvider), lambda: FEET_AT_20_5
-        )
-        data.provide(MOVEMENTS, object.__new__(PathingProvider), lambda: PLAN)
-        data.provide(
-            POSITION, object.__new__(MinimapProvider), lambda: _fused(FEET_AT_3_5)
-        )
-        self.data = data
-        self.correlation_id = None
-        self.gate = TurnGate(threading.Lock())
-        self._recovery = cast(
-            MovementRecovery,
-            SimpleNamespace(check=lambda now: None, delivered=queue.Queue().put_nowait),
-        )
-        self._pathing = cast(
-            PathingProvider,
-            SimpleNamespace(
-                compiler=lambda correlation_id: _COMPILER,
-                planned_from=lambda: PlannedPath(None, READ_AT, FEET_AT_3_5),
-            ),
-        )
-        self.sent: list[ActionRequest] = []
-        self.emitted: list[tuple[str, Mapping[str, object]]] = []
-        self.emit_works = emit_works
-
-    def __repr__(self) -> str:
-        return "Rotation(TestBot)"
-
-    def send(self, request: ActionRequest, correlation_id: str | None = None) -> None:
-        self.sent.append(request)
-
-    def emit(
-        self,
-        event_type: str,
-        payload: Mapping[str, object] | None = None,
-        correlation_id: str | None = None,
-    ) -> None:
-        if self.emit_works:
-            self.emitted.append((event_type, payload or {}))
-
-
-def _decide(loop: _Loop) -> None:
-    asyncio.run(loop._decide())
-
-
-def test_rotation_emits_plan_started_before_sending() -> None:
-    loop = _Loop(emit_works=True)
-    order: list[str] = []
-    send, emit = loop.send, loop.emit
-
-    def sent(request: ActionRequest, correlation_id: str | None = None) -> None:
-        order.append("send")
-        send(request)
-
-    def traced(event_type: str, payload: Mapping[str, object] | None = None) -> None:
-        order.append("emit")
-        emit(event_type, payload)
-
-    loop.send = sent  # pyright: ignore[reportAttributeAccessIssue] - traced
-    loop.emit = traced  # pyright: ignore[reportAttributeAccessIssue] - traced
-
-    _decide(loop)
-
-    assert order == ["emit", "send"]
-    ((event_type, payload),) = loop.emitted
-    assert event_type == MOVEMENT_PLAN_STARTED
-    assert (payload["from_x"], payload["from_y"]) == (3, 5)
-    assert (payload["target_x"], payload["target_y"]) == (20, 5)
-    assert (payload["from_vx"], payload["from_vy"]) == FEET_AT_3_5
-    assert (payload["target_vx"], payload["target_vy"]) == FEET_AT_20_5
-    assert payload["components"] == [["WALK_RIGHT", 5], ["END_OF_MOVEMENT", 1]]
-    assert payload["components_v"] == [["WALK_RIGHT", 80.0], ["END_OF_MOVEMENT", 0.0]]
-
-
-def test_plan_started_starts_where_the_path_was_planned_not_at_the_last_read() -> None:
-    """
-    A read newer than the Path's would log a start the Path never left from
-    (#699): the start, and its frame's time, are the Path's own.
-    """
-    loop = _Loop(emit_works=True)
-    override(loop.data, POSITION, update_function=lambda: _fused(FEET_AT_20_5))
-    loop.data.update_attribute(POSITION.name)
-
-    _decide(loop)
-
-    ((_, payload),) = loop.emitted
-    assert (payload["from_vx"], payload["from_vy"]) == FEET_AT_3_5
-    assert (payload["from_x"], payload["from_y"]) == (3, 5)
-    assert payload["read_at"] == READ_AT
-
-
-def test_the_action_request_is_the_same_with_telemetry_on_or_off() -> None:
-    on, off = _Loop(emit_works=True), _Loop(emit_works=False)
-
-    _decide(on)
-    _decide(off)
-
-    (a,), (b,) = on.sent, off.sent
-    assert a.procedure is b.procedure
-    assert a.args[0] == b.args[0]
-    assert a.args[1] is b.args[1]
-    assert a.priority == b.priority
-    assert a.requeue_if_not_scheduled == b.requeue_if_not_scheduled
-    assert len(on.emitted) == 1
-
-
-def test_plan_started_does_not_refresh_a_thresholded_attribute() -> None:
-    """
-    Reading `POSITION` past its threshold re-runs a position read.
-    Telemetry on the send path must read the cache instead.
-    """
-    loop = _Loop(emit_works=True)
-    reads: list[int] = []
-    override(
-        loop.data,
-        POSITION,
-        update_function=lambda: reads.append(1) or _fused(FEET_AT_3_5),
-        threshold=0.001,
-    )
-    loop.data.update_attribute(POSITION.name)
-    reads.clear()
-    time.sleep(0.01)  # past the threshold: a plain read would now refresh
-
-    _decide(loop)
-
-    assert reads == []
-    ((event_type, payload),) = loop.emitted
-    assert event_type == MOVEMENT_PLAN_STARTED
-    assert payload["from_x"] == 3
-
-
-def test_plan_started_takes_both_targets_from_one_read() -> None:
-    """
-    The virtual target and its canvas equivalent come from the same cached
-    read: a refresh between the two can't make them describe different targets.
-    Here every read of `next_target` would give a new one, 16 px (a canvas
-    pixel) further along each time.
-    """
-    loop = _Loop(emit_works=True)
-    reads = iter(range(0, 320, 16))
-    override(
-        loop.data,
-        DESTINATION,
-        update_function=lambda: (FEET_AT_20_5[0] + next(reads), FEET_AT_20_5[1]),
-        threshold=1e-9,
-    )
-    transform = WORLD.minimap
-    assert transform is not None
-
-    _decide(loop)
-
-    ((_, payload),) = loop.emitted
-    target_vx, target_vy = payload["target_vx"], payload["target_vy"]
-    assert isinstance(target_vx, float)
-    assert isinstance(target_vy, float)
-    assert (payload["target_x"], payload["target_y"]) == marker_of_feet(
-        transform, (target_vx, target_vy)
-    )
-
-
-def test_no_plan_started_when_there_is_nothing_to_send() -> None:
-    loop = _Loop(emit_works=True)
-    override(loop.data, MOVEMENTS, update_function=lambda: SENTINEL)
-
-    _decide(loop)
-
-    assert loop.emitted == []
-    assert loop.sent == []
 
 
 # --- target_reached -----------------------------------------------------------

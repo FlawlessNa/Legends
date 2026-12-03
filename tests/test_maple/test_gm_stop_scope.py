@@ -9,7 +9,7 @@ Bot shares as Engines share the Manager's: a key already made is handed back,
 not made again. The chat is scripted, and replying is off, so no model is
 asked; the GM stop runs with replies off as with them on.
 
-The training loop stands in for `Rotation`: `ChatReplies` pauses it as one of
+The training loop stands in for `Pilot`: `ChatReplies` pauses it as one of
 its `GM_STOPS`, as it would every DecisionMaker of the package.
 
 The names are invented.
@@ -35,7 +35,7 @@ from tests.test_maple.serving import serve
 
 
 class Training(DecisionMaker):
-    """A training loop, as `Rotation` is: it only has to run, once."""
+    """A training loop, as `Pilot` is: it only has to run, once."""
 
     _throttle = 0.01
 

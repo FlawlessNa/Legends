@@ -17,6 +17,7 @@ from maple.telemetry_events import (
 )
 
 from .mobs_hitting import MobsHitting
+from .pilot import Pilot
 from .providers import (
     AREA_STRETCHES,
     CHAT_SHOWN,
@@ -28,7 +29,6 @@ from .providers import (
     wander_in_area,
 )
 from .reactions import Reactions
-from .rotation import Rotation
 
 logger = logging.getLogger(f"{PARENT_LOG}.{__name__}")
 
@@ -64,7 +64,7 @@ class CheckMobsStillSpawn(DecisionMaker):
     steers = (DESTINATION,)
     pauses = (
         MobsHitting,
-        Rotation,
+        Pilot,
         "maple.decision_makers.ensure_mob_still_spawn.CheckMobsStillSpawn",
         "maple.decision_makers.ensure_still_in_map.CheckStillInMap",
     )
@@ -164,7 +164,7 @@ class CheckMobsStillSpawn(DecisionMaker):
         `RESUME`.
         """
         self.pause_for_user(
-            Rotation,
+            Pilot,
             CheckMobsStillSpawn,
             _check_still_in_map(),
             MobsHitting,

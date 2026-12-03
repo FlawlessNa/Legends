@@ -323,6 +323,14 @@ class DecisionMaker(ABC):
         """
         return (DecisionLoop(repr(self), self._decide),)
 
+    async def pace(self) -> None:
+        """
+        What each decision loop waits for before each decision, outside the
+        decision's time (`decision.cycle`): nothing by default, the throttle
+        being the period. The Pilot waits here for the next Observation, so its
+        cycles time the deciding, not the wait.
+        """
+
     def on_start(self) -> None:
         """
         Called by the Supervisor before every start and restart of this
@@ -545,6 +553,7 @@ class DecisionMaker(ABC):
         logger.info("%s has been enabled.", name)
         try:
             while True:
+                await self.pace()
                 with self._timed_decision() as started:
                     await decide()
                 if self._throttle:

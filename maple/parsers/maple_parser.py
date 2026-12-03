@@ -2,7 +2,7 @@ import itertools
 import logging
 
 from botting.communications import BaseParser
-from botting.core import action_name
+from botting.core import action_names
 from botting.core.action_data import ActionRequest
 from botting.screen import frame_source
 from maple.actions import (
@@ -59,7 +59,7 @@ class MapleParser(BaseParser):
             block_lower_priority=True,
             args=(handle, message),
             kwargs={"keys": _chat_keys(who), **self._where(to, channel)},
-            cancel_tasks=[action_name(cls, who) for cls in TRAINING],
+            cancel_tasks=[name for cls in TRAINING for name in action_names(cls, who)],
             callbacks=[lambda: self._confirmation_with_image(handle)],
         )
 

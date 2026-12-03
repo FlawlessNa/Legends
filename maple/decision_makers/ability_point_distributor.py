@@ -16,6 +16,7 @@ from botting.utilities import CLIENT_HORIZONTAL_MARGIN_PX, CLIENT_VERTICAL_MARGI
 from maple.actions import ensure_ability_menu_displayed, priorities
 from maple.screen.status_bar import STATUS_BAR
 
+from .pilot import Pilot
 from .providers import (
     ABILITY_MENU,
     AVAILABLE_AP,
@@ -23,7 +24,6 @@ from .providers import (
     FRAME,
     STATUS_BAR_READING,
 )
-from .rotation import Rotation
 
 logger = logging.getLogger(f"{PARENT_LOG}.{__name__}")
 
@@ -33,7 +33,7 @@ class AbilityPointDistributor(DecisionMaker):
     Spends the ability points a level-up gives, on the character's main stat.
 
     On a level read higher than the last one, it opens the ability menu, and
-    while it clicks the points in it holds a Pause on `Rotation` (ADR 0004): the
+    while it clicks the points in it holds a Pause on `Pilot` (ADR 0004): the
     character doesn't walk off with the menu open, and the Pause is released as
     the block exits, by any route.
     """
@@ -41,7 +41,7 @@ class AbilityPointDistributor(DecisionMaker):
     CONFIG_KEY = "Ability Menu"
     screen_readers = (STATUS_BAR,)
     reads = (FRAME, HANDLE, STATUS_BAR_READING, ABILITY_MENU, AVAILABLE_AP, CHARACTER)
-    pauses = (Rotation,)
+    pauses = (Pilot,)
     _throttle = 30.0
 
     def __init__(
@@ -78,7 +78,7 @@ class AbilityPointDistributor(DecisionMaker):
 
             if available_ap > 0:
                 logger.info("%s now distributing AP.", self)
-                async with self.pause(Rotation, reason="distributing AP"):
+                async with self.pause(Pilot, reason="distributing AP"):
                     self._distribute_ap(available_ap)
                     ensure_ability_menu_displayed(
                         **self._display_kwargs(

@@ -71,7 +71,7 @@ from botting.core import (
     DecisionMaker,
     DiscordRequest,
     StartupRefused,
-    action_name,
+    action_names,
 )
 from botting.core.supervisor import USER
 from botting.llm import DEFAULT_MODEL_ID, AnthropicModel, ModelAnswer, StructuredModel
@@ -114,21 +114,21 @@ from .ensure_mob_still_spawn import CheckMobsStillSpawn
 from .ensure_still_in_map import CheckStillInMap
 from .live_view import LiveView
 from .mobs_hitting import MobsHitting
+from .pilot import Pilot
 from .providers import CHAT_KEYS, CHAT_LINES, FRAME, HANDLE
 from .rebuffs import SoloRebuff
-from .rotation import Rotation
 from .state_snapshot import StateSnapshot
 from .trial_runner import TrialRunner
 
 TRAINING: tuple[type[DecisionMaker], ...] = (
-    Rotation,
+    Pilot,
     MobsHitting,
 )
 """The DecisionMakers whose Actions in flight a reply cancels: the character
 stops training to type. A Discord `WRITE` cancels the same (`maple_parser`)."""
 
 GM_STOPS: tuple[type[DecisionMaker], ...] = (
-    Rotation,
+    Pilot,
     MobsHitting,
     CheckMobsStillSpawn,
     CheckStillInMap,
@@ -566,7 +566,9 @@ class ChatReplies(DecisionMaker):
                 ign,
                 priorities.ANTI_DETECTION,
                 block_lower_priority=True,
-                cancel_tasks=[action_name(cls, ign) for cls in TRAINING],
+                cancel_tasks=[
+                    name for cls in TRAINING for name in action_names(cls, ign)
+                ],
                 args=(
                     self.read(HANDLE),
                     text,
@@ -647,7 +649,9 @@ class ChatReplies(DecisionMaker):
                 ign,
                 priorities.KILL_SWITCH,
                 block_lower_priority=True,
-                cancel_tasks=[action_name(cls, ign) for cls in TRAINING],
+                cancel_tasks=[
+                    name for cls in TRAINING for name in action_names(cls, ign)
+                ],
                 args=(self.read(HANDLE),),
                 discord_request=(
                     DiscordRequest(

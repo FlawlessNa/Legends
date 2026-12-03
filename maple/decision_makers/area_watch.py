@@ -15,8 +15,8 @@ second, and does three things:
   The Pause is released when settled ends, and when `AreaWatch` is cancelled.
 - **Nothing is left to go for.** When `free_share` has been 0 for
   `STAND_BY_AFTER`, a second alert rides on an Action that releases the movement
-  keys and cancels `Rotation`'s Action in flight (as Movement recovery's
-  Escalate does), `area.stand_by` is emitted, and `Rotation` and
+  keys and cancels `Pilot`'s Action in flight (as Movement recovery's
+  Escalate does), `area.stand_by` is emitted, and `Pilot` and
   `CheckMobsStillSpawn` are paused until Discord `RESUME`. `MobsHitting` is not
   paused: the character still hits whatever comes into its reach. `AreaWatch`
   is not paused either, since it has to say when they leave. It never asks
@@ -48,7 +48,7 @@ from botting.core import (
     BotData,
     DecisionMaker,
     DiscordRequest,
-    action_name,
+    action_names,
 )
 from maple.actions import priorities
 from maple.telemetry_events import (
@@ -60,9 +60,9 @@ from maple.telemetry_events import (
 from paths import ROOT
 
 from .ensure_mob_still_spawn import CheckMobsStillSpawn
+from .pilot import Pilot
 from .providers import AREA_PRESENCE, FRAME, HANDLE
 from .providers.hunting_area import NOBODY, AreaPresence
-from .rotation import Rotation
 
 logger = logging.getLogger(f"{PARENT_LOG}.{__name__}")
 
@@ -88,8 +88,8 @@ class AreaWatch(DecisionMaker):
 
     _throttle = DECIDES_EVERY
     reads = (AREA_PRESENCE, FRAME, HANDLE)
-    pauses = (Rotation, CheckMobsStillSpawn)
-    cancels = (Rotation,)
+    pauses = (Pilot, CheckMobsStillSpawn)
+    cancels = (Pilot,)
 
     def __init__(
         self,
@@ -193,7 +193,7 @@ class AreaWatch(DecisionMaker):
                 priority=priorities.FAILSAFE,
                 requeue_if_not_scheduled=True,
                 cancels_itself=True,
-                cancel_tasks=[action_name(Rotation, ign)],
+                cancel_tasks=action_names(Pilot, ign),
                 discord_request=self._discord_request(
                     f"{ign}: nothing is left to go for in the Hunting Area, so "
                     "the character is standing by with its keys released. It "
@@ -204,7 +204,7 @@ class AreaWatch(DecisionMaker):
             )
         )
         self.pause_for_user(
-            Rotation,
+            Pilot,
             CheckMobsStillSpawn,
             reason="no part of the Hunting Area is left to go for",
         )

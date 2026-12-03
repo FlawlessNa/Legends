@@ -25,7 +25,7 @@ from maple.decision_makers import (
     CheckMobsStillSpawn,
     CheckStillInMap,
     MobsHitting,
-    Rotation,
+    Pilot,
 )
 from maple.decision_makers.providers import (
     AREA_STRETCHES,
@@ -179,7 +179,7 @@ def test_a_failsafe_that_times_out_stops_the_bot_for_the_user(bot: _Bot) -> None
     asyncio.run(bot.check._failsafe())
 
     paused.assert_called_once_with(
-        Rotation,
+        Pilot,
         CheckMobsStillSpawn,
         CheckStillInMap,
         MobsHitting,
@@ -196,7 +196,7 @@ def test_a_failsafe_that_times_out_stops_the_bot_for_the_user(bot: _Bot) -> None
 def test_what_it_pauses_and_steers_is_declared() -> None:
     assert resolve_pauses([CheckMobsStillSpawn])[CheckMobsStillSpawn] == {
         MobsHitting,
-        Rotation,
+        Pilot,
         CheckMobsStillSpawn,
         CheckStillInMap,
     }

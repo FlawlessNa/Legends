@@ -25,13 +25,12 @@ from botting.core import (
     BotData,
     Key,
     StartupRefused,
-    action_name,
 )
 from botting.core.supervisor import resolve_cancels
 from botting.models_abstractions import base_skill
 from botting.utilities import Box
 from maple.bots.training import TrainingBot
-from maple.decision_makers import Rotation
+from maple.decision_makers import Pilot
 from maple.decision_makers.mobs_hitting import PARTIAL_REACH_EVERY, MobsHitting
 from maple.decision_makers.perception import SeenMob
 from maple.decision_makers.providers import (
@@ -116,7 +115,7 @@ def test_it_reads_the_attacks_and_the_on_screen_position_and_cancels_the_rotatio
     None
 ):
     assert {ATTACKS, FACING, ON_SCREEN_POSITION} <= set(MobsHitting.reads)
-    assert resolve_cancels([MobsHitting])[MobsHitting] == {Rotation}
+    assert resolve_cancels([MobsHitting])[MobsHitting] == {Pilot}
 
 
 def test_the_on_screen_position_is_the_observations() -> None:
@@ -274,7 +273,7 @@ def test_the_cast_cancels_the_rotation_and_leaves_the_gate_from_main_process(
 
     request = hitting.cast
     assert request.identifier == f"MobsHitting({IGN})"
-    assert request.cancel_tasks == [action_name(Rotation, IGN)]
+    assert request.cancel_tasks == [f"Pilot({IGN})", f"Pilot({IGN}) hold"]
     assert request.priority == 2
     assert request.block_lower_priority is True
     assert request.callbacks == [hitting.dm.gate.releaser]

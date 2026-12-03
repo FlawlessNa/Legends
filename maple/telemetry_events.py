@@ -152,7 +152,8 @@ CHAT_REPLY_FAILED: Final = "chat.reply_failed"
 CHAT_REPLY_LIMITED: Final = "chat.reply_limited"
 
 # --- movement -------------------------------------------------------------
-#: Rotation is about to ship a Movement Plan.
+#: The Pilot planned a Path (#709), or `TrialRunner` is about to ship a
+#: Movement Plan.
 MOVEMENT_PLAN_STARTED: Final = "movement.plan_started"
 #: A rotation mode judged that the character reached its target.
 MOVEMENT_TARGET_REACHED: Final = "movement.target_reached"
@@ -171,6 +172,12 @@ ROTATION_DESTINATION_PICKED: Final = "rotation.destination_picked"
 #: The Destination source's Target changed (#708): another point, or the same
 #: one for another reason. Emitted by ``DestinationProvider``.
 DESTINATION_TARGET: Final = "destination.target"
+
+# --- pilot ----------------------------------------------------------------
+#: The Pilot planned again, for one of its reasons (#709).
+PILOT_REPLANNED: Final = "pilot.replanned"
+#: The Pilot's Desired Keys changed (#709).
+PILOT_KEYS: Final = "pilot.keys"
 
 # --- area -----------------------------------------------------------------
 #: Another player settled in the Hunting Area, and the Discord alert went.
@@ -827,3 +834,41 @@ def state_snapshot_payload(
         "target_vx": _rounded(virtual_target, 0),
         "target_vy": _rounded(virtual_target, 1),
     }
+
+
+class PilotReplannedPayload(TypedDict):
+    """
+    ``pilot.replanned``: why the Pilot planned, from where, to where, and how
+    long the plan took (#709). Positions are virtual px, ``[x, y]`` to 0.1.
+    """
+
+    #: ``target``, ``off_path``, ``move_ended``, ``resumed`` or ``recovery``.
+    reason: str
+    #: When the frame of the Observation it planned on was captured
+    #: (``time.monotonic()``).
+    frame_at: float
+    #: Where the Path starts: the position it planned from.
+    start: list[float]
+    #: The target's point.
+    target: list[float]
+    #: How long planning took, in ms: the Path's search and its Movement Plan.
+    plan_ms: float
+    #: Whether a Path joins them.
+    found: bool
+
+
+class PilotKeysPayload(TypedDict):
+    """
+    ``pilot.keys``: the Pilot's Desired Keys changed (#709). Positions are
+    virtual px, ``[x, y]`` to 0.1.
+    """
+
+    #: The direction keys it asks to be down, sorted; empty to stand.
+    keys: list[str]
+    #: When the frame of the Observation it decided on was captured
+    #: (``time.monotonic()``).
+    frame_at: float
+    #: Where the character was on that frame.
+    position: list[float]
+    #: The target's point, the spot it heads for.
+    spot: list[float]

@@ -51,17 +51,16 @@ pick while there is one, so it goes around every stretch, not along its own
 it, whatever is in sight: it was given because the way to the last target
 failed.
 
-**Standing is no walk** (#689). While the character is within `ARRIVAL` of its
-Target, `DESTINATION` is where it stands (`Target.stand`; the Target itself
-when that is near a settled player), so no Path walks it the last few px:
-each such walk overshot, and the next walked back, so it tapped left and right
-for as long as it stood.
+**Standing is no walk** (#689). Within `ARRIVAL` of its Target the Pilot asks
+for no key (#709), so no Path walks it the last few px: each such walk
+overshot, and the next walked back, so it tapped left and right for as long as
+it stood. Arrival is recorded here once, at the same distance.
 
 **The fence** (`allows`) is the stretches of `AREA_STRETCHES`, outside `NEAR`
 of a settled player: a Target outside it is replaced at once. **Crowded out.**
 Once someone has settled and no cell is free of them (`free_share` 0), the
-Target is the character's last sure position. It and where the character
-stands are the points served that need not be inside the fence.
+Target is the character's last sure position: the one point served that need
+not be inside the fence.
 
 It decides where to go, never how: Paths are planned to it as to any
 destination, on the whole map. It reads the Observation it is given, the map
@@ -78,7 +77,7 @@ import logging
 import math
 import random
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 from botting import PARENT_LOG
@@ -334,7 +333,7 @@ class HuntingAreaSource:
                 self.provider.target_reached(here, current.point)
         look = self._look(observation, others)
         chosen = self._choose(current, arrived, here, stretches, others, look)
-        return self._head_for(chosen, here, others)
+        return self._head_for(chosen, here)
 
     def abandon(self, observation: Observation) -> Target:
         """
@@ -358,7 +357,7 @@ class HuntingAreaSource:
         )
         if destination is None:
             destination = self.rng.choice(free).middle
-        return self._head_for(Target(destination, "abandon"), None, others)
+        return self._head_for(Target(destination, "abandon"), None)
 
     def allows(self, point: Point) -> bool:
         """
@@ -611,29 +610,23 @@ class HuntingAreaSource:
             self._crowded = True
             current = None if self._target is None else self._target.point
             stay = self._last_sure or current or self._served()
-            return self._head_for(Target(stay, "crowded_out"), None, ())
+            return self._head_for(Target(stay, "crowded_out"), None)
         return self._target
 
-    def _head_for(
-        self, target: Target, here: Point | None, others: Sequence[Point]
-    ) -> Target:
+    def _head_for(self, target: Target, here: Point | None) -> Target:
         """
         Make `target` the one it heads for; once the character is within
-        `ARRIVAL` of it, record arrival there once, and stand where it is
-        (`Target.stand`), unless that is within `NEAR` of `others`.
+        `ARRIVAL` of it, record arrival there once.
         """
         previous = self._target
         if previous is None or target.point != previous.point:
             self._arrived = False
             self.provider.store_platform(target.point)
-        stand = None
-        if here is not None and math.dist(here, target.point) <= self.ARRIVAL:
-            if not self._arrived:
-                self._arrived = True
-                self.provider.target_reached(here, target.point)
-            if not near(here, others):
-                stand = here
-        target = replace(target, stand=stand)
+        arrived = here is not None and math.dist(here, target.point) <= self.ARRIVAL
+        if arrived and not self._arrived:
+            self._arrived = True
+            assert here is not None
+            self.provider.target_reached(here, target.point)
         if not target.same_as(previous):
             logger.debug("%s heads for %s.", self, target)
         self._target = target

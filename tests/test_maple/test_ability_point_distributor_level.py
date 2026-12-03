@@ -3,7 +3,7 @@ When `AbilityPointDistributor` opens the AP menu: on a level read higher or
 different from the last level read. An unreadable level is not a level-up and
 doesn't replace the last level read. Stubbed `status_bar` readings, no client.
 
-While it distributes the points it holds a Pause on `Rotation`, released however
+While it distributes the points it holds a Pause on `Pilot`, released however
 the block ends (#443). The Pause, the Supervisor that holds it and the keys it
 reads are the production ones; the menu and the clicks are stubbed.
 """
@@ -18,7 +18,7 @@ from pytest_mock import MockerFixture
 
 from botting.core.supervisor import PauseKind, Supervisor, resolve_pauses
 from botting.screen import Frame, Reading
-from maple.decision_makers import Rotation
+from maple.decision_makers import Pilot
 from maple.decision_makers import ability_point_distributor as module
 from maple.decision_makers.ability_point_distributor import AbilityPointDistributor
 from maple.decision_makers.providers import (
@@ -89,7 +89,7 @@ class Harness:
         self.distributed: list[tuple[int, list[PauseKind]]] = []
         self.distributor = AbilityPointDistributor({}, self.data, mocker.Mock())  # pyright: ignore[reportArgumentType] - nothing asks it for a proxy
         self.distributor._proxies = Proxies()  # pyright: ignore[reportPrivateUsage,reportAttributeAccessIssue] - a stand-in
-        self.rotation = object.__new__(Rotation)
+        self.rotation = object.__new__(Pilot)
         self.supervisor = Supervisor(
             "Bot",
             [self.distributor, self.rotation],
@@ -102,8 +102,8 @@ class Harness:
         self.distributed.append((points, self.paused()))
 
     def paused(self) -> list[PauseKind]:
-        """The Pauses held on `Rotation` now."""
-        return [pause.kind for pause in self.supervisor.held(Rotation)]
+        """The Pauses held on `Pilot` now."""
+        return [pause.kind for pause in self.supervisor.held(Pilot)]
 
     def decide(self) -> None:
         asyncio.run(self.distributor._decide())  # pyright: ignore[reportPrivateUsage]

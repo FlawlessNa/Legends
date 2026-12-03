@@ -135,7 +135,8 @@ class RecoveryThresholds:
     #: seconds: 16 virtual px (1 minimap px, the old node) of walking at the base
     #: walk speed, 125 virtual px/s.
     progress_epsilon: float = 16 / 125
-    #: ``K`` - how many recent cycles the Plan Churn ring buffer holds.
+    #: ``K`` - how many recent replans the Plan Churn ring buffer holds: cycles
+    #: until the Pilot (#709), which plans only for a reason.
     churn_cycles: int = 12
     #: ``R`` - a (quantized start, Movement Plan) hash seen this many times within
     #: the ring buffer fires Plan Churn, provided Stagnation saw no improvement.
@@ -297,6 +298,8 @@ class StuckMonitor:
         remaining: float | None,
         plan: Sequence[_MovementComponent],
         delivered_steps: int,
+        replanned: bool = True,
+        at_target: bool = False,
         position_valid: bool = True,
         on_expected_minimap: bool = True,
         alive: bool = True,
@@ -317,6 +320,14 @@ class StuckMonitor:
         :param delivered_steps: Movement Steps delivered to the game since the
             previous ``observe`` call - the Delivery Gate's input, read off the
             Held-Keys Ledger's send loop by the wiring.
+        :param replanned: Whether `plan` was planned for this call: only a
+            replan goes into the Plan Churn ring. A caller that plans every
+            cycle leaves it True; the Pilot replans only for a reason, and
+            passes whether it did.
+        :param at_target: Look-alike guard: True freezes every clock, Starvation's
+            too. The loop stands at its target and asks for no movement (the
+            Pilot at its spot, #709): a character that is not trying to move
+            cannot be stuck, and an empty plan would open the gate instead.
         :param position_valid: Look-alike guard: False freezes every clock, and
             counts toward the Unsure position report.
         :param on_expected_minimap: Look-alike guard: False freezes every clock.
@@ -338,7 +349,7 @@ class StuckMonitor:
             return self._observe_unsure(dt, target)
         self._unsure = 0.0
         self._unsure_reported = False
-        if not (on_expected_minimap and alive):
+        if at_target or not (on_expected_minimap and alive):
             return None
 
         # --- Starvation: the gate's inverse, so it clocks wall time ------------
@@ -385,8 +396,9 @@ class StuckMonitor:
 
         # The ring buffer is fed only on delivering cycles, for the same reason the
         # clocks are: a plan re-derived while nothing is being sent is the loop
-        # waiting its turn, not the loop churning.
-        if plan and delivered_steps > 0:
+        # waiting its turn, not the loop churning. And only with a fresh plan: a
+        # plan kept from an earlier call is no new sample of it.
+        if plan and delivered_steps > 0 and replanned:
             cell = (
                 math.floor(position[0] / self.thresholds.churn_quantum),
                 math.floor(position[1] / self.thresholds.churn_quantum),

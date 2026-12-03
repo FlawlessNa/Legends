@@ -15,9 +15,9 @@ from maple.telemetry_events import (
 
 from .ensure_mob_still_spawn import CheckMobsStillSpawn
 from .mobs_hitting import MobsHitting
+from .pilot import Pilot
 from .providers import FRAME, MINIMAP_READER, WORLD_MAP, MinimapRecovery
 from .reactions import Reactions
-from .rotation import Rotation
 
 logger = logging.getLogger(f"{PARENT_LOG}.{__name__}")
 
@@ -51,7 +51,7 @@ class CheckStillInMap(DecisionMaker):
     screen_readers = (MINIMAP,)
     reads = (WORLD_MAP, *MinimapRecovery.reads, *Reactions.reads)
     pauses = (
-        Rotation,
+        Pilot,
         "maple.decision_makers.ensure_still_in_map.CheckStillInMap",
         CheckMobsStillSpawn,
         MobsHitting,
@@ -91,7 +91,7 @@ class CheckStillInMap(DecisionMaker):
             if not self._perform_check():
                 logger.critical("Confirmed Not in map. Pausing bot.")
                 self.pause_for_user(
-                    Rotation,
+                    Pilot,
                     CheckStillInMap,
                     CheckMobsStillSpawn,
                     MobsHitting,

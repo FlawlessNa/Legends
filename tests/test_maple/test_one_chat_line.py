@@ -134,7 +134,7 @@ class _Reacting:
         self.reactions = Reactions(self)  # pyright: ignore[reportArgumentType] - a stand-in
 
     def __str__(self) -> str:
-        return f"Rotation({IGN})"
+        return f"Pilot({IGN})"
 
     def read(self, key: Key[Any]) -> object:
         return self.values[key]
