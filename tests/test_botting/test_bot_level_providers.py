@@ -191,6 +191,65 @@ def test_ensure_builds_it_once_after_what_it_needs() -> None:
     assert data.read(DOUBLE) == 2
 
 
+class Lazy(Logged):
+    """Needs nothing, and builds `Doubler` while it sets up, as a Provider that
+    reads a key outside its `needs` does (`AttacksProvider` and `WEAPON`)."""
+
+    def setup(self) -> None:
+        super().setup()
+        assert self.data.providers is not None
+        self.data.providers.ensure(Doubler)
+
+
+class Looping(Logged):
+    """Provides LOOPED, and builds what reads it while it sets up."""
+
+    def setup(self) -> None:
+        super().setup()
+        assert self.data.providers is not None
+        self.data.providers.ensure(LoopReader)
+        self.register(LOOPED, lambda: 1)
+
+
+LOOPED: Key[int] = Key("looped", provider=Looping)
+
+
+class LoopReader(Logged):
+    needs = (LOOPED,)
+
+
+def test_a_lazy_build_sets_up_first_what_assembly_made_and_did_not_set_up() -> None:
+    """
+    #718: `Lazy` comes before `Counter` in the order, so `Counter` is made and
+    not yet set up when `Lazy` builds `Doubler`, which needs it: it is set up
+    then, before `Doubler`, and not again after `Lazy`.
+    """
+    data = BotData(IGN)
+    providers = _providers(data)
+
+    providers.build([Lazy, Counter])
+
+    assert LOG == [
+        ("built", "Lazy"),
+        ("built", "Counter"),
+        ("setup", "Lazy"),
+        ("built", "Doubler"),
+        ("setup", "Counter"),
+        ("setup", "Doubler"),
+    ]
+    assert data.read(DOUBLE) == 2
+
+
+def test_a_provider_needed_while_it_sets_up_refuses_the_start() -> None:
+    providers = _providers(BotData(IGN))
+
+    with pytest.raises(
+        StartupRefused,
+        match="Looping is needed while it sets up: Looping -> Looping",
+    ):
+        providers.ensure(Looping)
+
+
 # --- refreshing ----------------------------------------------------------------------
 
 
