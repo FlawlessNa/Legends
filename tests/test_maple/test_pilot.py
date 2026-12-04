@@ -481,15 +481,16 @@ def test_a_climb_is_sent_with_its_step_off_the_ladder_onto_the_platform() -> Non
 
 def test_a_climb_left_on_the_ladder_finishes_before_it_walks() -> None:
     """
-    R2: a climb stopped on the ladder's tip, and the Pilot held `right` there
-    for 3.5 s. The Observation after the climb still shows the rope: it climbs
-    the rest first, once, and only then walks.
+    R2: a climb stopped on the ladder's tip, read 6 px off the ladder, which
+    the planner puts on the Platform: the Pilot held `right` there for 3.5 s.
+    The Observation after the climb still shows the rope: it climbs the rest
+    first, once, and only then walks.
     """
     h = _climber()
     h.decide(on_rope=True)
     h.end_move()
 
-    (finish,) = h.decide((300.0, -497.0), on_rope=True)
+    (finish,) = h.decide((294.0, -497.0), on_rope=True)
 
     assert finish.identifier == f"Pilot({IGN})"
     (climb,) = _climbs(finish)
