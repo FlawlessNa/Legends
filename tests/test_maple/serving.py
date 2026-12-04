@@ -207,6 +207,7 @@ def _serve_perception(
     perception.data = data
     perception.run = _no_task  # pyright: ignore[reportAttributeAccessIssue] - a Bot that starts runs no worker
     providers._built[PerceptionProvider] = perception  # pyright: ignore[reportPrivateUsage] - the stand-in's seam
+    providers._set_up.add(PerceptionProvider)  # pyright: ignore[reportPrivateUsage] - set up below
     handle = data.read(HANDLE)
     data.provide(
         FRAME,

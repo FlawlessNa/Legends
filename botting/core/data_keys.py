@@ -399,9 +399,16 @@ class Providers:
     The Providers of one Bot: each built once, and set up after those it needs.
 
     `Bot.child_init` makes it and adds the Bot-level Providers (`add`); assembly
-    builds the ones the DecisionMakers read (`build`); code outside assembly,
-    such as a test, builds one on demand (`ensure`). However many ask, a
-    Provider is built and set up once.
+    builds the ones the DecisionMakers read (`build`); a Provider that reads a
+    key outside its `needs`, or code outside assembly such as a test, builds one
+    on demand (`ensure`). However many ask, a Provider is built and set up once.
+
+    Making a Provider (`__init__`) and setting it up (`setup()`) are two steps,
+    and a Provider can be made and not yet set up: `build` makes every Provider
+    it was given before it sets up the first. So a Provider that `ensure`s
+    another while it sets up has every Provider that other one needs set up
+    first, the made ones included, and the outer build does not set them up
+    again.
 
     Making it attaches it to `data`, as `data.providers`.
     """
@@ -426,12 +433,16 @@ class Providers:
         self.proxies = proxies
         self.settings = dict(settings)
         self.signals = signals
-        #: Every Provider built, in the order they were built.
+        #: Every Provider built, in the order they were made.
         self._built: dict[type[Provider], Provider] = {}
+        #: The Providers whose `setup()` has returned.
+        self._set_up: set[type[Provider]] = set()
+        #: The Providers whose `setup()` is running, outermost first.
+        self._setting_up: list[type[Provider]] = []
         data.providers = self
 
     def __iter__(self) -> Iterator[Provider]:
-        """Every Provider built, in the order they were built and set up."""
+        """Every Provider built, in the order they were made."""
         return iter(self._built.values())
 
     def __contains__(self, provider: type[Provider]) -> bool:
@@ -480,12 +491,14 @@ class Providers:
 
     def build(self, order: Sequence[type[Provider]]) -> None:
         """
-        Build every Provider in `order` not built yet, then set each up, in
-        `order`: every `__init__` runs before any `setup()`, so a Provider that
-        cannot be built stops the start before any I/O.
+        Make every Provider in `order` not made yet, then set up, in `order`,
+        each one not set up yet: every `__init__` runs before any `setup()`, so
+        a Provider that cannot be built stops the start before any I/O. A
+        Provider made by an outer build and not yet set up is set up here, so
+        a lazy build (`ensure`, from a `setup()`) has what it needs.
         :raises StartupRefused: a Provider in `order` is Bot-level and its Bot
-            did not build it, or a Provider's `setup()` did not register every
-            key it provides.
+            did not build it, a Provider's `setup()` did not register every
+            key it provides, or a Provider needs one whose `setup()` is running.
         """
         pending = [cls for cls in dict.fromkeys(order) if cls not in self]
         unbuilt = [cls.__name__ for cls in pending if cls.bot_level]
@@ -495,12 +508,17 @@ class Providers:
                 "does not build it: a DecisionMaker that reads its keys runs only "
                 "on a Bot that serves them."
             )
-        built = [self._make(cls, {}) for cls in pending]
-        for provider in built:
-            self._setup(provider)
+        for cls in pending:
+            self._make(cls, {})
+        for cls in dict.fromkeys(order):
+            if cls not in self._set_up:
+                self._setup(self._built[cls])
 
     def ensure(self, provider: type[Provider]) -> None:
-        """Build and set up `provider`, after every Provider it needs, unless built."""
+        """
+        Build and set up `provider`, after every Provider it needs, each unless
+        it is set up already: one made and not yet set up is set up now.
+        """
         self.build(_ordered([provider]))
 
     def _make(self, cls: type[Provider], values: Mapping[str, object]) -> Provider:
@@ -512,7 +530,18 @@ class Providers:
         return provider
 
     def _setup(self, provider: Provider) -> None:
-        provider.setup()
+        cls = type(provider)
+        if cls in self._setting_up:
+            running = self._setting_up[self._setting_up.index(cls) :]
+            raise StartupRefused(
+                f"{cls.__name__} is needed while it sets up: "
+                f"{' -> '.join(c.__name__ for c in running)} -> {cls.__name__}."
+            )
+        self._setting_up.append(cls)
+        try:
+            provider.setup()
+        finally:
+            self._setting_up.pop()
         missing = [
             key.name
             for key in type(provider).provides
@@ -524,3 +553,4 @@ class Providers:
                 f"{', '.join(repr(name) for name in missing)}, which "
                 f"{type(provider).__name__} provides."
             )
+        self._set_up.add(cls)
