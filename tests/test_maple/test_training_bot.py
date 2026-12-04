@@ -34,6 +34,7 @@ from botting.core import (
 from botting.core.supervisor import USER
 from botting.screen import Frame, Reading, Status, capture
 from game_data.catalogue import Bounds, Foothold
+from game_data.catalogue.model import WeaponData
 from game_data.sprites import Sprite
 from maple.actions.menus import toggle_minimap
 from maple.bots import maple_bot
@@ -52,6 +53,7 @@ from maple.decision_makers import chat_replies as chat_replies_module
 from maple.decision_makers.providers import (
     AREA_PRESENCE,
     AREA_STRETCHES,
+    ATTACKS,
     FRAME,
     HUNTING_AREA,
     MINIMAP_BOX,
@@ -61,6 +63,7 @@ from maple.decision_makers.providers import (
     ChatProvider,
     ClientProvider,
     DestinationProvider,
+    EquipmentMenuProvider,
     HuntingAreaProvider,
     MapProvider,
     MinimapProvider,
@@ -74,6 +77,7 @@ from maple.decision_makers.providers import (
     SkillsProvider,
     StatusBarProvider,
 )
+from maple.decision_makers.providers import menus as menus_module
 from maple.launchers import hunting_area_window
 from maple.model.characters import MapleSkill
 from maple.model.world import WorldMap, chain_platforms
@@ -118,6 +122,7 @@ from tests.test_maple import (
     test_screen_status_bar as status_bar,
 )
 from tests.test_maple.movement_lab.corpus import LAB_PHYSICS_VALUES
+from tests.test_maple.test_reach import CATALOGUE, POWER_STRIKE, SWORD
 
 WIDTH, HEIGHT = 1024, 768
 BUFF_NAMES = ("Magic Guard", "Invincible")
@@ -545,3 +550,57 @@ def test_the_area_watch_runs_only_on_the_hunting_area_rotation(
 
     assert (AreaWatch in makers) is watched
     assert ChatReplies in makers
+
+
+# --- a weapon-based attack, its weapon read at assembly (#718) -----------------------
+
+
+class _WeaponReader:
+    """The equipment window's reader: the sword, on whatever frame it is given."""
+
+    def __init__(self) -> None:
+        self.frames: list[object] = []
+
+    def read(self, frame: Frame) -> Reading[WeaponData]:
+        self.frames.append(frame)
+        return Reading.read(SWORD, 0.0)
+
+
+def test_a_weapon_based_attack_reads_the_weapon_on_a_frame_from_the_perception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The live run's start (#718): `AttacksProvider` comes before
+    `PerceptionProvider` in the order, and a weapon-based attack builds
+    `EquipmentMenuProvider` while it sets up, which reads `FRAME`. The real
+    Providers, with the window's opening and its reader stubbed: the
+    Perception is set up first, the window opens and closes once, and the
+    weapon is read on its frame.
+    """
+    monkeypatch.setitem(SKILLS, POWER_STRIKE.name, POWER_STRIKE)
+    reader = _WeaponReader()
+    window: list[bool] = []
+    monkeypatch.setattr(menus_module, "load_equipment_reader", lambda: reader)
+    monkeypatch.setattr(
+        menus_module,
+        "ensure_equipment_menu_displayed",
+        lambda *, ensure_displayed, **_: window.append(ensure_displayed),
+    )
+    bot, _, _, _ = _start(
+        monkeypatch,
+        attacks=[{"skill": POWER_STRIKE.name, "min_mobs": 1}],
+        catalogue=CATALOGUE,
+    )
+    data = bot.data
+    assert data is not None
+
+    bot.assemble()
+
+    built = [type(p) for p in bot.providers]
+    assert built.index(AttacksProvider) < built.index(PerceptionProvider)
+    assert EquipmentMenuProvider in built
+    assert window == [True, False]
+    assert [type(frame) for frame in reader.frames] == [Frame]
+    attacks = data.read(ATTACKS)
+    assert attacks is not None
+    assert [a.skill.name for a in attacks] == [POWER_STRIKE.name]
