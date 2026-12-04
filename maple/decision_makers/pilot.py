@@ -9,7 +9,10 @@ on that Observation, in this order:
 1. **An atomic move or a cast is in flight** (a jump, a drop, a climb, a
    teleport, a portal; or its own cast): it waits for its callback, which
    leaves its Turn Gate from Main Process, and then plans once, for
-   `move_ended` or `cast_ended`.
+   `move_ended` or `cast_ended`. A climb up onto a Platform finishes first
+   (#722): when an Observation after it still shows the character on the rope
+   or ladder, it climbs the rest once more before it walks, stands or plans,
+   since a walk on the ladder's tip moves nothing (no cast is sent on a rope).
 2. **The client is held** by an Action of a higher priority than its moves (the
    client state Main publishes, `read_client_state`): it sends nothing and plans
    nothing. Once the client is released, it plans once, for `resumed`.
@@ -229,6 +232,9 @@ class Pilot(DecisionMaker):
         self._desired: frozenset[str] | None = None
         #: What it sent through its gate and whose callback has not come, if any.
         self._in_flight: Flight | None = None
+        #: The climb onto a Platform last sent, until a decision judged whether
+        #: it topped out (#722).
+        self._climb: Move | None = None
         #: The client was held on the last decision.
         self._held = False
         #: The reason the next plan is for, from an event; None for none yet.
@@ -304,6 +310,12 @@ class Pilot(DecisionMaker):
             # A fall, a knockback: judged once it lands.
             if self._desired:
                 self.send(self._hold_request(self._desired))
+            self._recover(decision)
+            return
+
+        finish = self._unfinished_climb(decision)
+        if finish is not None:
+            self._send_atomic(Path((finish,)), decision, finish=True)
             self._recover(decision)
             return
 
@@ -407,7 +419,7 @@ class Pilot(DecisionMaker):
             else:
                 self._ask(frozenset({_WALK_KEYS[_direction(move)]}), decision)
             return
-        self._send_atomic(Path((move,)), decision)
+        self._send_atomic(Path(route.atomic(move)), decision)
 
     # --- hitting ------------------------------------------------------------------
 
@@ -442,6 +454,8 @@ class Pilot(DecisionMaker):
         )
         self._in_flight = "cast"
         self._desired = None
+        # Off the rope (a cast is never sent on one): the climb topped out.
+        self._climb = None
         return True
 
     # --- the keys -----------------------------------------------------------------
@@ -511,8 +525,15 @@ class Pilot(DecisionMaker):
 
     # --- atomic moves -------------------------------------------------------------
 
-    def _send_atomic(self, path: Path, decision: _Decision) -> None:
-        """Send `path`, ending with an atomic move, as one Input Sequence."""
+    def _send_atomic(
+        self, path: Path, decision: _Decision, *, finish: bool = False
+    ) -> None:
+        """
+        Send `path`, ending with an atomic move, as one Input Sequence.
+
+        :param finish: It finishes a climb (`_unfinished_climb`), whose own end
+            is not judged again: one finish per climb.
+        """
         if not self.gate.try_enter():
             return
         movements = self._pathing.movements_of(path)
@@ -540,6 +561,31 @@ class Pilot(DecisionMaker):
         )
         self._in_flight = "move"
         self._desired = None
+        last = path.moves[-1] if path.moves else None
+        tops_out = last is not None and last.tops_out and not finish
+        self._climb = last if tops_out else None
+
+    def _unfinished_climb(self, decision: _Decision) -> Move | None:
+        """
+        The rest of the climb up last sent, once, when the Observation after it
+        still shows the character on its rope or ladder: a walk on the
+        ladder's tip moves nothing (#722).
+
+        No height tells the tip from the Platform: live (R2), reads on the tip
+        were 1.9 to 3.4 px under the top, and reads on the Platform beside it
+        down to 2.1. So a character that did top out, and stands within
+        `rope_at`'s reach of the rope, climbs once more for nothing: `up` for
+        `CLIMB_TOP_MARGIN`, about 50 ms, which does nothing on the Platform.
+        """
+        climb, self._climb = self._climb, None
+        here = decision.here
+        if climb is None or here is None or not decision.observation.on_rope:
+            return None
+        top = climb.end
+        if abs(here[0] - top[0]) > OFF_PATH or here[1] < top[1]:
+            # On another rope, or above this one's top.
+            return None
+        return replace(climb, start=(top[0], here[1]))
 
     def _flight_ended(self) -> bool:
         """Whether what is in flight ended: its callback left the gate."""
@@ -719,6 +765,18 @@ class Route:
                 return move
             return None
         return None
+
+    def atomic(self, move: Move) -> tuple[Move, ...]:
+        """
+        The moves sent for atomic `move`: a climb up with the step off the
+        rope's top onto the Platform that follows it (`Move.tops_out`), which
+        `move` alone stops short of.
+        """
+        moves = () if self.path is None else self.path.moves
+        following = moves[self.index + 1] if self.index + 1 < len(moves) else None
+        if following is not None and move.kind is MoveKind.CLIMB and following.tops_out:
+            return (move, following)
+        return (move,)
 
     def next_atomic(self) -> Move | None:
         """The atomic move right after the move the character is on, if any."""

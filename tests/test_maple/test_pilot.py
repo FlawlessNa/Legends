@@ -69,7 +69,11 @@ from maple.telemetry_events import (
     RECOVERY_STUCK_DETECTED,
 )
 from tests.test_maple.movement_lab import corpus
-from tests.test_maple.movement_lab.fixture_maps import jump_gap, walk_corridor
+from tests.test_maple.movement_lab.fixture_maps import (
+    jump_gap,
+    ladder_climb,
+    walk_corridor,
+)
 from tests.test_maple.serving import Proxies, observed, override, pathing
 from tests.test_maple.test_hitting import CHARACTER_BOX, SWORDSMAN, left_mob
 
@@ -80,6 +84,9 @@ CAST = f"Pilot({IGN}) cast"
 CORRIDOR = WorldMap.from_map_data(walk_corridor())
 #: Three platforms 200 px wide, 35 px apart: 0-200, 235-435, 470-670, at y 0.
 GAPS = WorldMap.from_map_data(jump_gap())
+#: A floor at y 0 and a shelf at y -500 from x 200 to 500, joined by a ladder at
+#: x 300 whose top is 2 px under the shelf.
+LADDER = WorldMap.from_map_data(ladder_climb())
 #: Seconds between two Observations, unless a test says otherwise.
 GAP = 0.1
 
@@ -476,6 +483,71 @@ def test_while_an_atomic_move_is_in_flight_nothing_is_sent() -> None:
         assert h.decide((x, -30.0)) == []
 
     assert h.replans() == ["target"]
+
+
+# --- a climb tops out (#722) ---------------------------------------------------------------
+
+
+def _climber() -> _Pilot:
+    """On `LADDER`'s ladder, 100 px under the shelf, for a spot on the shelf."""
+    return _pilot(LADDER, here=(300.0, -400.0), target=Target((400.0, -500.0), "mobs"))
+
+
+def _climbs(request: ActionRequest) -> list[Any]:
+    movements = request.args[1].keywords["movements"]
+    return [c for c in movements if c.movement_type.name == "CLIMB_UP"]
+
+
+def test_a_climb_is_sent_with_its_step_off_the_ladder_onto_the_platform() -> None:
+    """
+    The ladder's top is 2 px under the shelf: the climb sent goes on to the
+    shelf, and its last piece tops out, so it holds `up` past the top.
+    """
+    h = _climber()
+
+    (move,) = h.decide(on_rope=True)
+
+    *pieces, last = _climbs(move)
+    assert last.end == (300.0, -500.0)
+    assert last.tops_out
+    assert not any(piece.tops_out for piece in pieces)
+
+
+def test_a_climb_left_on_the_ladder_finishes_before_it_walks() -> None:
+    """
+    R2: a climb stopped on the ladder's tip, read 6 px off the ladder, which
+    the planner puts on the Platform: the Pilot held `right` there for 3.5 s.
+    The Observation after the climb still shows the rope: it climbs the rest
+    first, once, and only then walks.
+    """
+    h = _climber()
+    h.decide(on_rope=True)
+    h.end_move()
+
+    (finish,) = h.decide((294.0, -497.0), on_rope=True)
+
+    assert finish.identifier == f"Pilot({IGN})"
+    (climb,) = _climbs(finish)
+    assert (climb.start, climb.end) == ((300.0, -497.0), (300.0, -500.0))
+    assert climb.tops_out
+    assert h.keys() == []
+
+    h.end_move()
+    # Topped out, still within the rope's reach: no second finish.
+    sent = h.decide((300.0, -500.0), on_rope=True)
+
+    assert _holds(sent) == [frozenset({"right"})]
+    assert h.replans() == ["target", "move_ended"]
+
+
+def test_a_climb_that_topped_out_walks_at_once() -> None:
+    h = _climber()
+    h.decide(on_rope=True)
+    h.end_move()
+
+    sent = h.decide((300.0, -500.0))
+
+    assert _holds(sent) == [frozenset({"right"})]
 
 
 # --- replanning: each reason, once ---------------------------------------------------------
