@@ -129,7 +129,9 @@ class Bound:
         )
 
     def __str__(self) -> str:
-        limits = ", ".join(f"{stat} <= {limit:g}" for stat, limit in self.limits.items())
+        limits = ", ".join(
+            f"{stat} <= {limit:g}" for stat, limit in self.limits.items()
+        )
         return f"{self.name} {limits}"
 
 
@@ -411,14 +413,23 @@ def _reaction_to_cast(index: _Index) -> list[str]:
     lines: list[str] = []
     for measure, start_type, field, title in (
         ("reaction", COMBAT_IN_REACH, "in_reach", "Reaction (combat.in_reach"),
-        ("sight to cast", COMBAT_IN_SIGHT, "in_sight", "Sight to cast (combat.in_sight"),
+        (
+            "sight to cast",
+            COMBAT_IN_SIGHT,
+            "in_sight",
+            "Sight to cast (combat.in_sight",
+        ),
     ):
         found, starts = _from_start(index, start_type, field)
         head = f"{title} -> the cast's attack key.down):"
         if not starts:
             lines += [f"{head} no {start_type} records", f"  {verdict(measure, None)}"]
             continue
-        measured = {"median": percentile(found, 50), "p90": percentile(found, 90)} if found else None
+        measured = (
+            {"median": percentile(found, 50), "p90": percentile(found, 90)}
+            if found
+            else None
+        )
         lines.append(
             f"{head} {len(found)} of {starts} runs led to a cast; "
             f"{spread(found, 50, 90, 100)}"
@@ -493,10 +504,15 @@ def _overlap(start: float, end: float, spans: Sequence[tuple[float, float]]) -> 
 
 
 def _share(index: _Index) -> list[str]:
-    head = "Share of time going to mobs or casting, vs look_around (destination.target):"
+    head = (
+        "Share of time going to mobs or casting, vs look_around (destination.target):"
+    )
     targets = index.by_type[DESTINATION_TARGET]
     if not targets:
-        return [f"{head} no {DESTINATION_TARGET} records", f"  {verdict('share of time', None)}"]
+        return [
+            f"{head} no {DESTINATION_TARGET} records",
+            f"  {verdict('share of time', None)}",
+        ]
     end = index.records[-1].t
     casts = _cast_spans(index, "session")
     mobs = look_around = 0.0
@@ -513,11 +529,16 @@ def _share(index: _Index) -> list[str]:
                 look_around += span - casting
     total = end - targets[0].t
     if total <= 0:
-        return [f"{head} no time after the first Target", f"  {verdict('share of time', None)}"]
+        return [
+            f"{head} no time after the first Target",
+            f"  {verdict('share of time', None)}",
+        ]
     other = total - mobs - look_around
     return [
-        f"{head} over {total:.0f} s: mobs or casting {mobs / total:.0%}, "
-        f"look_around {look_around / total:.0%}, other {other / total:.0%}",
+        (
+            f"{head} over {total:.0f} s: mobs or casting {mobs / total:.0%}, "
+            f"look_around {look_around / total:.0%}, other {other / total:.0%}"
+        ),
         f"  {verdict('share of time', None)}",
     ]
 
@@ -579,8 +600,10 @@ def reversals(index: _Index) -> int:
                 after.key != before.key
                 and after.down - before.up < REVERSAL_WINDOW
                 and not any(
-                    before.up <= a and b <= after.down
-                    or a <= after.down and before.up <= b
+                    before.up <= a
+                    and b <= after.down
+                    or a <= after.down
+                    and before.up <= b
                     for a, b in spans
                 )
             ):
@@ -607,7 +630,8 @@ def _reversals(index: _Index) -> list[str]:
 def _dropped(index: _Index) -> list[str]:
     head = "Dropped Pilot Actions (action.blocked):"
     blocked = Counter(
-        nameless(str(r.payload.get("identifier"))) for r in index.by_type[ACTION_BLOCKED]
+        nameless(str(r.payload.get("identifier")))
+        for r in index.by_type[ACTION_BLOCKED]
     )
     pilot = {k: n for k, n in blocked.items() if k.startswith("Pilot")}
     scheduled = sum(
@@ -632,7 +656,9 @@ def _dropped(index: _Index) -> list[str]:
 def _loop_lag(index: _Index) -> list[str]:
     head = "Loop lag (engine.loop_lag, each second's worst wait):"
     worst = [
-        m for r in index.by_type[ENGINE_LOOP_LAG] if (m := _number(r.payload, "max_ms")) is not None
+        m
+        for r in index.by_type[ENGINE_LOOP_LAG]
+        if (m := _number(r.payload, "max_ms")) is not None
     ]
     if not worst:
         return [f"{head} no engine.loop_lag records", f"  {verdict('loop lag', None)}"]
@@ -776,7 +802,9 @@ def _windows(index: _Index) -> list[str]:
     for record in index.by_type[DECISION_CYCLES]:
         windows[str(record.payload.get("decision_maker"))].append(record.payload)
     for name, payloads in sorted(windows.items()):
-        cycles = sum(int(n) for p in payloads if (n := _number(p, "cycles")) is not None)
+        cycles = sum(
+            int(n) for p in payloads if (n := _number(p, "cycles")) is not None
+        )
         sent = sum(int(n) for p in payloads if (n := _number(p, "sent")) is not None)
         maxes = [m for p in payloads if (m := _number(p, "max_ms")) is not None]
         lines.append(
