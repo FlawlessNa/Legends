@@ -35,7 +35,6 @@ from game_data.sprites import Sprite
 from maple.actions import menus
 from maple.decision_makers import (
     CheckMobsStillSpawn,
-    MobsHitting,
     Pilot,
     perception,
 )
@@ -252,7 +251,6 @@ def test_off_the_map_after_recovering_it_stops_the_same_classes_until_resume(
         Pilot,
         CheckStillInMap,
         CheckMobsStillSpawn,
-        MobsHitting,
         reason=f"not on {MAP_ID}",
     )
     reacted.assert_called_once_with("advanced")
@@ -285,7 +283,6 @@ def test_the_classes_it_pauses_are_declared() -> None:
         Pilot,
         CheckStillInMap,
         CheckMobsStillSpawn,
-        MobsHitting,
     }
 
 

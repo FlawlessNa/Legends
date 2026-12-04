@@ -1,6 +1,6 @@
 """
-The Pilot (#709): one decision per Observation, walks as held keys, atomic moves
-as Input Sequences, replans only for a reason.
+The Pilot (#709, #710): one decision per Observation, walks as held keys, atomic
+moves as Input Sequences, casts at once, replans only for a reason.
 
 A decision runs on a real `PathingProvider` over a fixture map (the lab's
 physics), with stand-ins for what is not the Pilot's: the Observations, the
@@ -37,6 +37,8 @@ from botting.core.data_keys import resolve_providers
 from botting.core.supervisor import resolve_cancels
 from botting.screen import Reading
 from maple.actions import priorities
+from maple.decision_makers.hitting import send_cast
+from maple.decision_makers.perception import SeenMob
 from maple.decision_makers.pilot import (
     LEASE_MAX,
     LEASE_MIN,
@@ -44,11 +46,14 @@ from maple.decision_makers.pilot import (
 )
 from maple.decision_makers.providers import (
     DESTINATION,
+    FACING,
     MINIMAP_SHOWN,
     MOVEMENTS,
     OBSERVATION_READY,
     PATH,
+    AttacksProvider,
     DestinationProvider,
+    Facing,
     MinimapProvider,
     PathingProvider,
     Target,
@@ -70,9 +75,11 @@ from tests.test_maple.movement_lab.fixture_maps import (
     walk_corridor,
 )
 from tests.test_maple.serving import Proxies, observed, override, pathing
+from tests.test_maple.test_hitting import CHARACTER_BOX, SWORDSMAN, left_mob
 
 IGN = "Tester"
 HOLD = f"Pilot({IGN}) hold"
+CAST = f"Pilot({IGN}) cast"
 #: One long floor: 0 to 300 at y 0, a slope, 400 to 700 at y -20.
 CORRIDOR = WorldMap.from_map_data(walk_corridor())
 #: Three platforms 200 px wide, 35 px apart: 0-200, 235-435, 470-670, at y 0.
@@ -125,15 +132,22 @@ class _Pilot:
         data.movement_handler.graph(self.planner.physics())
         override(data, DESTINATION, update_function=lambda: self.target.point)
         data.provide(MINIMAP_SHOWN, object.__new__(MinimapProvider), lambda: True)
+        data.provide(FACING, object.__new__(AttacksProvider), lambda: Facing.CLOSEST)
         self.data = data
         self.plans: list[float] = []
+        #: Each plan's start and end, on `time.perf_counter`.
+        self.spans: list[tuple[float, float]] = []
         planned = self.planner.plan
 
         def plan(start: Any, point: Any) -> Any:  # noqa: ANN401 - the Provider's own
-            self.plans.append(time.perf_counter())
+            began = time.perf_counter()
+            self.plans.append(began)
             if plan_delay:
                 time.sleep(plan_delay)
-            return planned(start, point)
+            try:
+                return planned(start, point)
+            finally:
+                self.spans.append((began, time.perf_counter()))
 
         self.planner.plan = plan  # pyright: ignore[reportAttributeAccessIssue] - traced
 
@@ -170,22 +184,36 @@ class _Pilot:
 
     # --- a decision ----------------------------------------------------------------
 
+    def arm(self) -> None:
+        """The profile's attacks: the swordsman's (`test_hitting`)."""
+        self.pilot._hitting.attacks = SWORDSMAN  # pyright: ignore[reportPrivateUsage]
+
     def decide(
         self,
         here: tuple[float, float] | None = None,
         *,
         airborne: bool = False,
         on_rope: bool = False,
+        mobs: tuple[tuple[int, int, int, int], ...] = (),
         gap: float = GAP,
     ) -> list[ActionRequest]:
-        """One Observation at `here` (where the character was last, if None), and
-        the decision on it: what it sent."""
+        """One Observation at `here` (where the character was last, if None),
+        with `mobs` on screen around the character's box, and the decision on
+        it: what it sent."""
         if here is not None:
             self.here = here
         self.at += gap
         self.now += gap
-        frame = SimpleNamespace(captured_at=self.at, client_size=(800, 600))
-        observation = observed(frame, airborne=airborne, on_rope=on_rope)
+        frame = SimpleNamespace(
+            captured_at=self.at, client_size=(800, 600), origin=(0, 0)
+        )
+        observation = observed(
+            frame,
+            airborne=airborne,
+            on_rope=on_rope,
+            on_screen=CHARACTER_BOX,
+            mobs=tuple(SeenMob(mob) for mob in mobs),
+        )
         sent = len(self.sent)
         self.pilot._observation = observation  # pyright: ignore[reportPrivateUsage]
         self.data.update_attribute("position")
@@ -208,6 +236,12 @@ class _Pilot:
             keys = frozenset(holds[-1].args[1])
             for report in holds[-1].result_callbacks:
                 report(HoldReport(keys, seconds))
+
+    def end_cast(self) -> None:
+        """Main ran the cast to its end: it leaves the gate."""
+        (cast,) = [r for r in self.sent if r.identifier == CAST][-1:]
+        for callback in cast.callbacks:
+            callback()
 
     def end_move(self, steps: int = 5) -> None:
         """Main ran the atomic move to its end: it reports, and leaves the gate."""
@@ -260,8 +294,8 @@ def test_it_reads_every_key_its_recovery_reads_and_waits_for_observations() -> N
     assert Pilot.awaits == (OBSERVATION_READY,)
 
 
-def test_its_actions_are_its_moves_and_its_hold() -> None:
-    assert action_names(Pilot, IGN) == [f"Pilot({IGN})", HOLD]
+def test_its_actions_are_its_moves_its_hold_and_its_casts() -> None:
+    assert action_names(Pilot, IGN) == [f"Pilot({IGN})", HOLD, CAST]
     assert resolve_cancels([Pilot])[Pilot] == {Pilot}
 
 
@@ -563,7 +597,7 @@ def test_the_end_of_an_atomic_move_replans_once() -> None:
 
 
 def test_a_held_client_gives_no_send_and_no_plan_then_one_resumed() -> None:
-    """A cast (MobsHitting's priority 2) holds the client: nothing is sent."""
+    """Another Action of priority 2 holds the client: nothing is sent."""
     h = _pilot()
     h.decide()
     plans = len(h.plans)
@@ -700,3 +734,156 @@ def test_a_200_ms_planner_leaves_the_loop_lag_under_20_ms(
     assert len(lags) >= 3
     assert statistics.median(lag["median_ms"] for lag in lags) < 20
     assert len(h.plans) >= 10, "it kept planning meanwhile"
+
+
+def test_one_planning_worker_at_a_time() -> None:
+    """
+    #717's review: a decision cancelled mid-plan (a Pause) leaves its worker
+    running; the next decision's worker waits for it instead of planning
+    beside it.
+    """
+    h = _pilot(plan_delay=0.2)
+
+    async def scenario() -> None:
+        h.at += GAP
+        frame = SimpleNamespace(captured_at=h.at, client_size=(800, 600))
+        h.pilot._observation = observed(frame)  # pyright: ignore[reportPrivateUsage]
+        first = asyncio.create_task(h.pilot._decide())  # pyright: ignore[reportPrivateUsage]
+        async with asyncio.timeout(5):
+            while not h.plans:  # its worker is planning
+                await asyncio.sleep(0.01)
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+        h.target = Target((600.0, -20.0), "mobs")
+        h.pilot._reset()  # pyright: ignore[reportPrivateUsage] - as `on_start` does
+        h.at += GAP
+        frame = SimpleNamespace(captured_at=h.at, client_size=(800, 600))
+        h.pilot._observation = observed(frame)  # pyright: ignore[reportPrivateUsage]
+        await h.pilot._decide()  # pyright: ignore[reportPrivateUsage]
+
+    asyncio.run(scenario())
+
+    (a_start, a_end), (b_start, _) = sorted(h.spans)
+    assert b_start >= a_end, "the second plan began before the first ended"
+    assert a_start < b_start
+
+
+# --- hitting (#710) ------------------------------------------------------------------------
+
+#: A mob in Power Strike's reach, on the character's left (`test_hitting`).
+IN_REACH = (left_mob(340),)
+
+
+def _casts(sent: list[ActionRequest]) -> list[ActionRequest]:
+    return [r for r in sent if r.identifier == CAST]
+
+
+def test_a_mob_in_reach_while_walking_is_cast_at_once() -> None:
+    """The cast is the next Action sent, and preempts its own hold (D2)."""
+    h = _pilot()
+    h.arm()
+    assert _holds(h.decide()) == [frozenset({"right"})]
+
+    sent = h.decide((70.0, 0.0), mobs=IN_REACH)
+
+    (cast,) = sent
+    assert cast.identifier == CAST
+    assert cast.procedure is send_cast
+    assert cast.priority == priorities.HITTING
+    assert cast.block_lower_priority is True
+    assert cast.requeue_if_not_scheduled is False
+    # Its hold, never an atomic move.
+    assert cast.cancel_tasks == [HOLD]
+    # Through the Turn Gate, left from Main Process.
+    assert cast.callbacks == [h.pilot.gate.releaser]
+    assert cast.args[1].keywords["direction"] == "left"
+    assert cast.args[1].keywords["correlation_id"] == "decision"
+
+
+def test_while_a_cast_is_in_flight_nothing_is_sent() -> None:
+    h = _pilot()
+    h.arm()
+    h.decide()
+    h.decide((70.0, 0.0), mobs=IN_REACH)
+
+    for _ in range(3):
+        assert h.decide((70.0, 0.0), mobs=IN_REACH) == []
+
+
+@pytest.mark.parametrize("in_the_air", [True, False], ids=["mid-jump", "landed"])
+def test_an_atomic_move_in_flight_holds_the_cast_until_its_callback(
+    in_the_air: bool,
+) -> None:
+    """An attack never cuts a jump: the cast waits for the move's callback."""
+    h = _jumper()
+    h.arm()
+    (move,) = h.decide()
+    assert move.identifier == f"Pilot({IGN})"
+
+    assert h.decide((215.0, -30.0), airborne=in_the_air, mobs=IN_REACH) == []
+    assert h.decide((240.0, 0.0), mobs=IN_REACH) == []
+
+    h.end_move()
+    (cast,) = h.decide((250.0, 0.0), mobs=IN_REACH)
+    assert cast.identifier == CAST
+
+
+def test_on_a_rope_or_in_the_air_it_does_not_cast() -> None:
+    h = _pilot()
+    h.arm()
+    h.decide()
+
+    assert _casts(h.decide((70.0, 0.0), on_rope=True, mobs=IN_REACH)) == []
+    assert _casts(h.decide((80.0, -40.0), airborne=True, mobs=IN_REACH)) == []
+    assert len(_casts(h.decide((90.0, 0.0), mobs=IN_REACH))) == 1
+
+
+def test_after_the_cast_one_cast_ended_replan() -> None:
+    """
+    Its own cast holds the client (priority 2) while it runs, and Main may
+    publish the release a decision after the callback: still `cast_ended`,
+    once, never `resumed`.
+    """
+    h = _pilot()
+    h.arm()
+    h.decide()
+    h.decide((70.0, 0.0), mobs=IN_REACH)
+    h.hold_client(priorities.HITTING)
+    h.decide((70.0, 0.0))
+
+    h.end_cast()
+    assert h.decide((70.0, 0.0)) == []  # the release not published yet
+    h.hold_client(None)
+    assert _holds(h.decide((70.0, 0.0))) == [frozenset({"right"})]
+    h.decide((80.0, 0.0))
+
+    assert h.replans() == ["target", "cast_ended"]
+
+
+def test_a_profile_with_no_attacks_moves_and_never_casts() -> None:
+    h = _pilot()
+
+    for x in (50.0, 70.0, 90.0):
+        sent = h.decide((x, 0.0), mobs=IN_REACH)
+        assert _holds(sent) == [frozenset({"right"})]
+        assert _casts(sent) == []
+
+
+def test_at_the_spot_with_a_mob_in_reach_it_casts_instead_of_standing() -> None:
+    h = _pilot(here=(240.0, 0.0))
+    h.arm()
+
+    (cast,) = h.decide(mobs=IN_REACH)
+
+    assert cast.identifier == CAST
+
+
+def test_while_the_failsafe_wanders_a_mob_in_reach_is_hit() -> None:
+    """R5: `CheckMobsStillSpawn` claims `DESTINATION` and pauses nothing."""
+    h = _pilot(target=Target((250.0, 0.0), "claimed"))
+    h.arm()
+    h.decide()
+
+    (cast,) = h.decide((70.0, 0.0), mobs=IN_REACH)
+
+    assert cast.identifier == CAST

@@ -419,7 +419,7 @@ class DecisionMaker(ABC):
         Hold a Pause on each of `classes`, in this Bot, for as long as the block
         runs::
 
-            async with self.pause(MobsHitting, reason="no mobs for 60s"):
+            async with self.pause(Pilot, reason="no mobs for 60s"):
                 ...
 
         A paused DecisionMaker has its loops cancelled and keeps its state; it
@@ -428,7 +428,7 @@ class DecisionMaker(ABC):
         this DecisionMaker was itself paused and its decision cancelled.
 
         A class this Bot does not run is skipped. A Pause covers its exact class:
-        pausing `MobsHitting` leaves a `MobsHitting` subclass running.
+        pausing `Pilot` leaves a `Pilot` subclass running.
         :param reason: Why, for the `decision.paused` record and the logs.
         :param cancel_actions: Also cancel the Actions the paused DecisionMakers
             already sent to Main Process. Off by default: without it nothing is
@@ -476,6 +476,18 @@ class DecisionMaker(ABC):
             for pause in held:
                 if supervisor.release(pause):
                     self.emit(DECISION_RESUMED, pause.payload())
+
+    def user_resumes(self) -> int:
+        """How many times the user has sent Discord `RESUME` to this Bot."""
+        return self._supervision().resumes
+
+    async def until_user_resumes(self, after: int) -> None:
+        """
+        Return once the user has sent Discord `RESUME` more than `after` times
+        (`user_resumes`). For a DecisionMaker that holds the character idle (a
+        Claim) until a human says so, instead of pausing what would stop it.
+        """
+        await self._supervision().until_resumed(after)
 
     def pause_for_user(self, *classes: type[DecisionMaker], reason: str) -> None:
         """

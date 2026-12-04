@@ -389,12 +389,12 @@ def test_a_resumed_loop_gets_its_grace_period_back(loop: _Loop) -> None:
 
 
 def test_reflex_preempts_the_pilot_actions_it_is_unsticking(loop: _Loop) -> None:
-    """Its atomic move and its hold (#714's review): the hold stops taking updates."""
+    """Its atomic move, its hold (#714's review) and its cast (#710): the hold
+    stops taking updates, and the Reflex owns the client."""
     _react(loop, Rung.REFLEX, reflex_attempt=1)
 
     request = loop.sent.pop()
     assert request.cancel_tasks == action_names(Pilot, "TestBot")
-    assert request.cancel_tasks == [repr(loop.pilot), f"{loop.pilot} hold"]
     assert request.cancels_itself
     assert request.block_lower_priority
 
@@ -561,7 +561,7 @@ def test_escalate_suspends_the_loop_and_drops_the_keys(loop: _Loop) -> None:
     request = loop.sent.pop()
     assert request.discord_request is not None
     assert request.procedure is loop.recovery._release_movement_keys
-    assert request.cancel_tasks == [repr(loop.pilot), f"{loop.pilot} hold"]
+    assert request.cancel_tasks == action_names(Pilot, loop.pilot.data.ign)
 
 
 def test_escalate_pauses_for_the_user_what_it_disabled_before(loop: _Loop) -> None:
@@ -575,7 +575,6 @@ def test_escalate_pauses_for_the_user_what_it_disabled_before(loop: _Loop) -> No
         "Pilot",
         "CheckStillInMap",
         "CheckMobsStillSpawn",
-        "MobsHitting",
     ]
 
 

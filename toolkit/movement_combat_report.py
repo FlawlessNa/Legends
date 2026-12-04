@@ -80,7 +80,7 @@ ARRIVAL: Final = HuntingAreaSource.ARRIVAL
 #: Seconds within which two plans whose first walks go opposite ways reverse.
 REVERSAL_WINDOW: Final = 1.0
 
-#: An IGN, in an identifier such as ``MobsHitting(<ign>)``.
+#: An IGN, in an identifier such as ``Pilot(<ign>) cast``.
 _IGN = re.compile(r"\([^)]*\)")
 
 

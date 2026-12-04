@@ -134,6 +134,7 @@ A second Claim on a held key is refused at once, naming the holder.
 What is claimed is a value source, not a value, so the key keeps refreshing on its own threshold while claimed.
 Like a Pause, it is released when its block exits, by any route, and the key then serves its Provider's own value again.
 `DESTINATION`, where the rotation heads, is the first steerable key.
+Whatever idles the character claims `DESTINATION` at its spot and never pauses the Pilot, so the character still hits what comes into reach: the mob-spawn failsafe's wander, and `AreaWatch`'s stand-by, which holds its Claim until the user's `RESUME`.
 _Avoid_: Override, lock, reconfigure - `reconfigure_attribute` was the unscoped legacy a Claim replaced (#444).
 
 **Signal**:
@@ -152,23 +153,24 @@ _Avoid_: Snapshot - the codebase already uses "snapshot" for a copy of bot data 
 **Turn Gate**:
 One decision at a time on the client, for one DecisionMaker (`TurnGate`): a decision enters it before it sends an Action, and the Action's callback leaves it from Main Process once the Action is done.
 It wraps a Manager Lock, because that release runs in another process.
-The Pilot's Atomic moves take it; its hold does not, since a newer request supersedes the hold rather than waiting on it.
+The Pilot's Atomic moves and casts take the same one, so a cast never starts while an Atomic move is in flight, nor one move while a cast is; its hold does not, since a newer request supersedes the hold rather than waiting on it.
 _Avoid_: Lock - the lock is what it is built on; Delivery Gate - movement recovery's precondition, unrelated.
 
 **Pilot**:
-The one DecisionMaker that moves the character (`maple/decision_makers/pilot.py`): it makes one decision per Observation, from the Target its Destination source decides.
-A held client gets nothing; an Atomic move in flight is waited on; at the spot, no key is wanted; otherwise it follows the last plan, and plans again, in a worker thread, only for a Replan reason.
-A walk is sent as Desired Keys (`Pilot(<ign>) hold`), renewed by every decision under a lease; an Atomic move is sent as an Input Sequence (`Pilot(<ign>)`).
+The one DecisionMaker that moves the character and hits mobs (`maple/decision_makers/pilot.py`): it makes one decision per Observation, from the Target its Destination source decides.
+An Atomic move or a cast in flight is waited on; a held client gets nothing; an Attack this Observation offers, off a rope and on the ground, is cast at once, cutting its own hold; at the spot, no key is wanted; otherwise it follows the last plan, and plans again, in a worker thread, only for a Replan reason.
+A walk is sent as Desired Keys (`Pilot(<ign>) hold`), renewed by every decision under a lease; an Atomic move is sent as an Input Sequence (`Pilot(<ign>)`); a cast is `Pilot(<ign>) cast`, whose facing tap presses nothing when the character already faces its side.
+A profile with no `attacks` gives a Pilot that moves and never casts.
 It feeds Movement recovery once per Observation, and the Reaction Ladder's rungs reach it.
-_Avoid_: Rotation - the DecisionMaker it replaced, which sent each Path as one script and re-planned on every cycle; the profile's `rotation` names a Destination source.
+_Avoid_: Rotation - the DecisionMaker it replaced, which sent each Path as one script and re-planned on every cycle; the profile's `rotation` names a Destination source. MobsHitting - the DecisionMaker that cast beside it, folded into it (#710).
 
 **Atomic move**:
-A move the Pilot cannot steer once it has started (a jump, drop, fall, climb, teleport or portal), sent at its take-off as one Input Sequence compiled at dispatch and never cut by the Pilot.
+A move the Pilot cannot steer once it has started (a jump, drop, fall, climb, teleport or portal), sent at its take-off as one Input Sequence compiled at dispatch and never cut by the Pilot, a cast included: an Attack waits for its callback.
 A walk is not one: it is Desired Keys, renewed each Observation.
 _Avoid_: Script, macro - an Input Sequence is what carries it.
 
 **Replan reason**:
-Why the Pilot planned a new Path: `target` (its Destination source decided another Target), `off_path` (more than 32 px off the walk it is on, or on another Platform), `move_ended` (an Atomic move's Action is done), `resumed` (its client was held, or it was paused), or `recovery` (a Reflex or Abandon rung).
+Why the Pilot planned a new Path: `target` (its Destination source decided another Target), `off_path` (more than 32 px off the walk it is on, or on another Platform), `move_ended` (an Atomic move's Action is done), `cast_ended` (its cast's Action is done), `resumed` (its client was held by another Action, or it was paused), or `recovery` (a Reflex or Abandon rung).
 Recorded in `pilot.replanned`; nothing else re-plans, so a re-scored Target that is the same one is no replan.
 _Avoid_: Refresh - `PATH` no longer refreshes on a threshold.
 
@@ -424,7 +426,8 @@ vocabulary replaces.
 
 **Delivery Gate**:
 The precondition behind which every Stuck detector accumulates: the Pilot was
-in control of the character during the window being judged. Time spent casting,
+in control of the character during the window being judged. Time spent casting
+(the Pilot's own casts report no delivery),
 preempted, held, or waiting on arbitration counts toward no Stuck threshold — a
 character that is not trying to move cannot be stuck. Control is read off
 delivery — a hold's reports with a key held, and an Atomic move's Steps

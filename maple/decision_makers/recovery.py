@@ -77,7 +77,6 @@ ESCALATION_TARGETS = (
     "maple.decision_makers.pilot.Pilot",
     "maple.decision_makers.ensure_still_in_map.CheckStillInMap",
     "maple.decision_makers.ensure_mob_still_spawn.CheckMobsStillSpawn",
-    "maple.decision_makers.mobs_hitting.MobsHitting",
 )
 
 
@@ -503,8 +502,8 @@ class MovementRecovery:
         )
 
     def _holder_actions(self) -> list[str]:
-        """What its holder's own Actions are named, its hold's included: what a
-        rung preempts."""
+        """What its holder's own Actions are named, its hold's and its casts'
+        included: what a rung preempts."""
         return action_names(type(self._holder), self._ign)
 
     @property

@@ -16,7 +16,6 @@ from maple.telemetry_events import (
     MobSpawnRestoredPayload,
 )
 
-from .mobs_hitting import MobsHitting
 from .pilot import Pilot
 from .providers import (
     AREA_STRETCHES,
@@ -39,12 +38,13 @@ class CheckMobsStillSpawn(DecisionMaker):
 
     When fewer than `mob_spawn_alert_threshold` have been seen for
     `mob_spawn_alert_timer` seconds, it takes over, as an ordinary DecisionMaker
-    holding a Pause and a Claim (ADR 0004): mob hitting is paused, the chat is
-    hidden, and the character wanders the map's platforms (a Claim on
-    `DESTINATION` with `wander`), or the Hunting Area's stretches when there is
-    one (`AREA_STRETCHES`, with `wander_in_area`), until enough mobs show up
-    again. Then the chat
-    is shown again, and both are handed back as the blocks exit, by any route.
+    holding a Claim (ADR 0004): the chat is hidden, and the character wanders
+    the map's platforms (a Claim on `DESTINATION` with `wander`), or the Hunting
+    Area's stretches when there is one (`AREA_STRETCHES`, with
+    `wander_in_area`), until enough mobs show up again. Then the chat is shown
+    again, and the Claim is handed back as its block exits, by any route.
+    Nothing is paused (#705's R5): the Pilot wanders to the claimed points, and
+    hits a mob that comes into reach on the way.
 
     When they do not show up within `FAILSAFE_TIMER`, it stops the bot until the
     user sends Discord `RESUME`, and reacts in the chat as a player would.
@@ -63,7 +63,6 @@ class CheckMobsStillSpawn(DecisionMaker):
     )
     steers = (DESTINATION,)
     pauses = (
-        MobsHitting,
         Pilot,
         "maple.decision_makers.ensure_mob_still_spawn.CheckMobsStillSpawn",
         "maple.decision_makers.ensure_still_in_map.CheckStillInMap",
@@ -108,44 +107,40 @@ class CheckMobsStillSpawn(DecisionMaker):
 
     async def _failsafe(self) -> None:
         """
-        Pause mob hitting, hide the chat and wander until mobs show up, within
-        `FAILSAFE_TIMER`; then show the chat. Whatever ends it, mob hitting and
-        the destination are handed back as its blocks exit. A step that times
-        out stops the bot for the user instead (`_give_up`), before they do.
+        Hide the chat and wander until mobs show up, within `FAILSAFE_TIMER`;
+        then show the chat. Whatever ends it, the destination is handed back as
+        its block exits. A step that times out stops the bot for the user
+        instead (`_give_up`), before they do.
         """
-        async with self.pause(
-            MobsHitting,
-            reason=f"fewer than {self._alert_threshold} mob(s) for {self._alert_timer} s",
-        ):
-            try:
+        try:
+            await self._validate_request_async(
+                self._toggle_chat_request(),
+                lambda: self._chat_shown() is False,
+                timeout=5.0,
+            )
+            # Wander the map's platforms until mobs show up: a new random
+            # destination each time the current one is reached (#398). A
+            # `game_data` map has no feature cycle to walk instead. With a
+            # Hunting Area, its stretches only (#571). The Pilot hits on the way.
+            async with self.claim(
+                DESTINATION, self._wander(), reason="wander until mobs spawn"
+            ):
+                await asyncio.wait_for(
+                    self._failsafe_procedure(), timeout=self.FAILSAFE_TIMER
+                )
+                restored: MobSpawnRestoredPayload = {
+                    "alert_timer": float(self._alert_timer),
+                    "alert_threshold": int(self._alert_threshold),
+                }
+                self.emit(RECOVERY_MOB_SPAWN_RESTORED, restored)
                 await self._validate_request_async(
                     self._toggle_chat_request(),
-                    lambda: self._chat_shown() is False,
+                    lambda: self._chat_shown() is True,
                     timeout=5.0,
                 )
-                # Wander the map's platforms until mobs show up: a new random
-                # destination each time the current one is reached (#398). A
-                # `game_data` map has no feature cycle to walk instead. With a
-                # Hunting Area, its stretches only (#571).
-                async with self.claim(
-                    DESTINATION, self._wander(), reason="wander until mobs spawn"
-                ):
-                    await asyncio.wait_for(
-                        self._failsafe_procedure(), timeout=self.FAILSAFE_TIMER
-                    )
-                    restored: MobSpawnRestoredPayload = {
-                        "alert_timer": float(self._alert_timer),
-                        "alert_threshold": int(self._alert_threshold),
-                    }
-                    self.emit(RECOVERY_MOB_SPAWN_RESTORED, restored)
-                    await self._validate_request_async(
-                        self._toggle_chat_request(),
-                        lambda: self._chat_shown() is True,
-                        timeout=5.0,
-                    )
-                    self._last_valid_detection = time.perf_counter()
-            except TimeoutError:
-                self._give_up()
+                self._last_valid_detection = time.perf_counter()
+        except TimeoutError:
+            self._give_up()
 
     def _wander(self) -> Callable[[Provider], Point]:
         """
@@ -157,17 +152,12 @@ class CheckMobsStillSpawn(DecisionMaker):
     def _give_up(self) -> None:
         """
         The failsafe failed: stop the bot until the user sends Discord `RESUME`,
-        and send a final chat reaction.
-
-        Mob hitting is paused for the user too, before the failsafe's own Pause
-        on it is released: the legacy disable it replaces left it disabled until
-        `RESUME`.
+        and send a final chat reaction. Pausing the Pilot stops its hitting too.
         """
         self.pause_for_user(
             Pilot,
             CheckMobsStillSpawn,
             _check_still_in_map(),
-            MobsHitting,
             reason="mobs did not spawn again",
         )
         self._reactions.react("advanced")

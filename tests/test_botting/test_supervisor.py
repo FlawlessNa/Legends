@@ -782,6 +782,27 @@ def test_pause_for_user_holds_until_resume_and_nothing_else() -> None:
     asyncio.run(scenario())
 
 
+def test_a_decision_maker_can_wait_for_the_users_next_resume_pausing_nothing() -> None:
+    """#710: what a stand-by holding a Claim waits on, instead of a Pause."""
+
+    async def scenario() -> None:
+        async with _bot(Worker, Idle) as (bot, _):
+            idle = _dm(bot, Idle)
+            since = idle.user_resumes()
+            waiting = asyncio.create_task(idle.until_user_resumes(since))
+            await asyncio.sleep(0.01)
+            assert not waiting.done()
+            assert await _is_running(_dm(bot, Worker))
+
+            bot.resume()
+            await asyncio.wait_for(waiting, 1.0)
+            assert idle.user_resumes() == since + 1
+            # A RESUME that already came returns at once.
+            await asyncio.wait_for(idle.until_user_resumes(since), 0.1)
+
+    asyncio.run(scenario())
+
+
 def test_a_decision_maker_may_pause_itself_for_the_user() -> None:
     async def scenario() -> None:
         async with _bot(Escalating) as (bot, _):

@@ -1,7 +1,7 @@
 """
 What the bot's DecisionMakers take from the chat reader: `ChatProvider`'s
 `CHAT_LINES` and `CHAT_SHOWN`, whether the log is shown (`CheckMobsStillSpawn`),
-where the chat starts (the Observation's play area, which `MobsHitting` reaches
+where the chat starts (the Observation's play area, which the Pilot's hitting reaches
 into), and what the character is not looked for in (`perceive`'s on-screen
 box). Stubbed readers, no client.
 """
@@ -17,7 +17,7 @@ from botting.core import Key
 from botting.core.bot_data import BotData
 from botting.screen import Frame, Reading, Status
 from botting.utilities import Box
-from maple.decision_makers import CheckMobsStillSpawn, MobsHitting
+from maple.decision_makers import CheckMobsStillSpawn, Pilot
 from maple.decision_makers.perception import Senses, perceive
 from maple.decision_makers.providers import (
     CHAT_LINES,
@@ -100,7 +100,7 @@ def _senses(**readers: Any) -> Senses:  # noqa: ANN401 - the readers' stand-ins
 
 
 def test_the_play_area_stops_at_the_chat(mocker: MockerFixture) -> None:
-    """Where `MobsHitting` reaches down to: the chat's top, or the frame's
+    """Where the Pilot's hitting reaches down to: the chat's top, or the frame's
     bottom when the chat isn't found."""
     reader = mocker.Mock()
     reader.region.return_value = Box(left=10, right=300, top=220, bottom=290)
@@ -108,7 +108,7 @@ def test_the_play_area_stops_at_the_chat(mocker: MockerFixture) -> None:
 
     reader.region.return_value = None
     assert perceive(frame(h=300), _senses(chat=reader)).play_area.bottom == 300
-    assert CHAT in MobsHitting.screen_readers
+    assert CHAT in Pilot.screen_readers
 
 
 def test_the_on_screen_position_hides_the_minimap_and_the_chat_as_read(

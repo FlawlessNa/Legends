@@ -10,7 +10,6 @@ from .live_view import LiveView
 # inventory_manager.py. Not importable; do not re-enable this line without
 # porting its map handling to the current model.
 # from .inventory_manager import InventoryManager
-from .mobs_hitting import MobsHitting
 from .pilot import Pilot
 from .rebuffs import SoloRebuff
 from .state_snapshot import StateSnapshot
@@ -25,7 +24,6 @@ __all__ = [
     "CheckMobsStillSpawn",
     "CheckStillInMap",
     "LiveView",
-    "MobsHitting",
     "MountFood",
     "PetFood",
     "Pilot",

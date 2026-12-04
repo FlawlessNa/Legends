@@ -87,9 +87,12 @@ virtual px on `WORLD_MAP`:
   mobs reached per second of travel (`FootholdGraph.travel_times`). A `game_data` map has no
   feature cycle; custom rotation patterns are a later epic.
 - The `Pilot` (`maple/decision_makers/pilot.py`) is the one DecisionMaker that
-  moves the character: one decision per Observation, a walk held as Desired
-  Keys (`Pilot(<ign>) hold`) and an Atomic move sent as an Input Sequence
-  (`Pilot(<ign>)`). It plans in a worker thread through
+  moves the character and hits mobs: one decision per Observation, a walk held
+  as Desired Keys (`Pilot(<ign>) hold`), an Atomic move sent as an Input
+  Sequence (`Pilot(<ign>)`), and the Attack an Observation offers cast at once
+  (`Pilot(<ign>) cast`, `hitting.py`), never cutting an Atomic move. To hold
+  the character still or send it elsewhere, claim `DESTINATION`: a Pause on the
+  Pilot stops its hitting too. It plans in a worker thread through
   `PathingProvider.plan`, only for a Replan reason, and serves the plan as
   `PATH` and `MOVEMENTS`. Cancel its Actions with `action_names(Pilot, ign)`,
   never `action_name`, or the hold survives the cancel.
@@ -111,7 +114,7 @@ virtual px on `WORLD_MAP`:
   the latest one. Don't run a model or read the fusion anywhere else: take
   the Observation's mobs, Camera and position. `refresh(FRAME)` waits for an
   Observation of a frame captured after the call.
-- `ON_SCREEN_POSITION`, the box `MobsHitting` and the `smart` source act on,
+- `ON_SCREEN_POSITION`, the box the Pilot's hitting and the `smart` source act on,
   is the Observation's: the box of the character a `fused` read chose (`Fusion.box`: the
   model's box, or our tag's text just under the feet). Otherwise it is the
   detection model's (`Character.get_onscreen_position`: a `MyCharacter` box

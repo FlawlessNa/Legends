@@ -1,5 +1,7 @@
 # Higher priority tasks have more control.
 ROTATION = 1
+#: The Pilot's casts: above its own moves, which a cast preempts.
+HITTING = 2
 FOOD = 1
 INVENTORY_CHECKUP = 2
 BUFFS = 3

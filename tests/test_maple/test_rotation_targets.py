@@ -5,6 +5,7 @@ the wander a Claim steers it into, and the ladder check before a cast. No game
 client, no game data store.
 """
 
+import inspect
 import random
 import threading
 import time
@@ -17,8 +18,7 @@ import pytest
 from botting.core import BotData, StartupRefused
 from botting.logging_config import bucket_for
 from botting.screen import Reading
-from maple.decision_makers import perception
-from maple.decision_makers.mobs_hitting import MobsHitting
+from maple.decision_makers import hitting, perception
 from maple.decision_makers.providers import (
     DESTINATION,
     DESTINATION_PLATFORM,
@@ -275,7 +275,7 @@ def test_a_wander_claim_wanders_the_platforms_whatever_the_mode() -> None:
 
 
 # --- the ladder check before a cast ------------------------------------------
-# The Observation's `on_rope`, which `MobsHitting` casts nothing on (#706).
+# The Observation's `on_rope`, which the Pilot casts nothing on (#706, #710).
 
 
 def _on_rope(world: WorldMap, at: Reading[VirtualPosition]) -> bool:
@@ -303,6 +303,6 @@ def test_an_unsure_position_is_not_on_a_ladder() -> None:
 
 
 def test_the_ladder_check_reads_no_position() -> None:
-    """The rotation reads it every cycle; a cast takes the Observation's."""
-    assert POSITION not in MobsHitting.reads
-    assert POSITION not in MobsHitting.observes
+    """A cast takes the Observation's `on_rope`, never a position of its own."""
+    source = inspect.getsource(hitting)
+    assert "POSITION" not in source.replace("ON_SCREEN_POSITION", "")

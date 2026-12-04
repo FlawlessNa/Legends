@@ -9,7 +9,7 @@ import pytest
 
 from botting.core import action_names
 from botting.screen import Frame
-from maple.decision_makers import MobsHitting, Pilot
+from maple.decision_makers import Pilot
 from maple.parsers import maple_parser
 from maple.parsers.maple_parser import MapleParser
 
@@ -95,13 +95,11 @@ def test_a_write_cancels_the_training_actions_by_their_names(
 
     request = parser.write("hi", "Alice")
 
-    assert request.cancel_tasks == [
-        name for cls in (Pilot, MobsHitting) for name in action_names(cls, "Alice")
-    ]
+    assert request.cancel_tasks == [*action_names(Pilot, "Alice")]
     assert request.cancel_tasks == [
         "Pilot(Alice)",
         "Pilot(Alice) hold",
-        "MobsHitting(Alice)",
+        "Pilot(Alice) cast",
     ]
 
 

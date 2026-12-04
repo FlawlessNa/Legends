@@ -218,7 +218,7 @@ class InventoryManager(
             self.send(await self._discord_alert())
         else:
             self._disable_decision_makers(
-                "MobsHitting",
+                "Pilot",
                 "PartyRebuff",
                 "SoloRebuff",
                 "PetFood",
@@ -321,7 +321,6 @@ class InventoryManager(
         self._restore_rotation_target()
         self.data.next_target = _virtual_position(self.data)
         self._enable_decision_makers(
-            "MobsHitting",
             "PartyRebuff",
             "SoloRebuff",
             "PetFood",

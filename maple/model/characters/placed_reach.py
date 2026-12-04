@@ -1,6 +1,6 @@
 """
 Which mobs a reach touches, placed at the character's feet (spec #631 § 4, "On
-screen" and "A mob is in reach"): the one answer `MobsHitting` and the Hunting
+screen" and "A mob is in reach"): the one answer the Pilot's hitting and the Hunting
 Area rotation both read (#664).
 
 A `Reach` is a box around the feet in virtual px, facing left as the client
@@ -8,7 +8,7 @@ stores it (`maple.model.characters.reach`). A `Placement` puts it somewhere: at
 the feet, scaled into the units the mobs' boxes are in, mirrored for a cast
 facing right, and cut at a `bottom` when one is given. Two placements exist:
 
-- **On screen** (`Placement.on_screen`), as `MobsHitting` places it: the mobs'
+- **On screen** (`Placement.on_screen`), as the Pilot's hitting places it: the mobs'
   boxes are in client px, so the reach is scaled from virtual px by the frame's
   size over the play area's, and cut at the chat's top.
 - **In virtual px** (`Placement.in_virtual_px`), as the rotation places it at a

@@ -1,6 +1,6 @@
 """
 The profile's attacks (spec #631 § 6, validation, and § 8, the Provider):
-`ATTACKS`, the ordered list `MobsHitting` and the rotation sources go down, and
+`ATTACKS`, the ordered list the `Pilot` and the rotation sources go down, and
 `FACING`, which way a one-sided attack turns.
 
 ```yaml

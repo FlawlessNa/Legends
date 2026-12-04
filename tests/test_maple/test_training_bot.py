@@ -44,7 +44,6 @@ from maple.decision_makers import (
     ChatReplies,
     CheckMobsStillSpawn,
     CheckStillInMap,
-    MobsHitting,
     PetFood,
     Pilot,
     SoloRebuff,
@@ -364,7 +363,7 @@ def test_training_bot_starts_on_the_new_readers_and_every_reader_reads(
     assert set(dms) == set(bot._decision_makers())  # pyright: ignore[reportPrivateUsage]
     # The Bot-level Providers, in `child_init`'s order, then those assembly
     # builds for what the DecisionMakers read, each after what it needs: the
-    # attacks and the Observations (`MobsHitting`), the minimap, once,
+    # attacks and the Observations (`Pilot`), the minimap, once,
     # the destination, after what its sources read (the other players, the
     # Hunting Area and the cast's reach), and its pathing (`Pilot`), the quick slots
     # (`PetFood`), the buffs (`SoloRebuff`) and the chat (`ChatReplies`).
@@ -392,7 +391,6 @@ def test_training_bot_starts_on_the_new_readers_and_every_reader_reads(
 
     async def decide_once() -> None:
         for kind in (
-            MobsHitting,
             Pilot,
             PetFood,
             CheckMobsStillSpawn,
@@ -473,7 +471,7 @@ def test_a_random_rotation_assembles_with_no_window_opened_and_no_marker_read(
     dms = _decision_makers(bot)
 
     async def decide_once() -> None:
-        for kind in (MobsHitting, Pilot, CheckMobsStillSpawn):
+        for kind in (Pilot, CheckMobsStillSpawn):
             await dms[kind]._decide()  # pyright: ignore[reportPrivateUsage]
 
     asyncio.run(decide_once())

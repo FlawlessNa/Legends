@@ -118,7 +118,7 @@ def test_a_weapon_based_skills_cast_time_is_the_weapons(
 def test_a_weapon_based_attack_carries_its_swings_and_a_skill_based_one_none(
     monkeypatch: pytest.MonkeyPatch, equipment: Equipment
 ) -> None:
-    """`MobsHitting` reports a mob in a swing and out of the reach (#638)."""
+    """The Pilot's hitting reports a mob in a swing and out of the reach (#638)."""
     power_strike, savage_blow = attacks(
         monkeypatch,
         attacks=[

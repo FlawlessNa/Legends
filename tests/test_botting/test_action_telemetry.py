@@ -162,7 +162,7 @@ def test_cancelling_another_task_names_both_sides(
     victim.task = victim_task
     manager.running_tasks[victim.identifier] = victim
     canceller = _request(
-        identifier="MobsHitting(Tester)",
+        identifier="Pilot(Tester) cast",
         cancel_tasks=["Rotation(Other)"],
         correlation_id="decision-2",
     )
@@ -182,7 +182,7 @@ def test_cancelling_another_task_names_both_sides(
     assert correlation_id == "decision-2"
     assert event_type == ACTION_CANCELS_OTHER
     assert payload == {
-        "identifier": "MobsHitting(Tester)",
+        "identifier": "Pilot(Tester) cast",
         "cancelled": "Rotation(Other)",
     }
     victim_task.cancel.assert_called_once()
