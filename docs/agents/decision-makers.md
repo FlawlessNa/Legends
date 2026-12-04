@@ -142,6 +142,8 @@ So a Bot wired wrong fails at startup with a message that names the cause, never
   It is released when the block exits, by any route, including your own decision being cancelled.
   Pass `cancel_actions=True` to also cancel the Actions the paused class already sent.
 - A DecisionMaker that needs a human calls `self.pause_for_user(*classes, reason="...")`; only Discord `RESUME` releases it.
+- **Idling the character is a Claim, not a Pause on the `Pilot`.** Pausing the Pilot stops its hitting too, so whatever only holds the character still or sends it elsewhere claims `DESTINATION` (a spot, `wander`) and leaves the Pilot running: it walks there, stands, and hits what comes into reach. Pause the Pilot only to stop the bot for a human.
+  A Claim that lasts until the user's `RESUME` waits for it with `await self.until_user_resumes(since)`, `since` being `self.user_resumes()` when it began, inside its `claim` block: `AreaWatch`'s stand-by is the example, from a decision loop of its own (`loops()`).
   To stop every other DecisionMaker of the Bot, declare them all, as `ChatReplies.pauses` (`GM_STOPS`) does, with a test that the list covers the package: a Pause on a class the Bot does not run does nothing.
 - A paused DecisionMaker keeps its state.
   Before every start and restart, the Supervisor calls `on_start()`, and once its loops have stopped, `on_stop()`: put resets there, never in an override of the loop.
@@ -170,7 +172,7 @@ class Rebuffer(DecisionMaker):
 - `data.claimed` and `data.released` record each Claim, with its key, holder and reason.
 - Nothing writes around a Claim: `Provider.store`, and a write to the key's attribute in `BotData`, raise `ClaimHeld` while it is held.
 
-`CheckMobsStillSpawn` is the worked takeover: when mobs stop spawning it holds a Pause on mob hitting and a Claim on `DESTINATION` with `wander` (`wander_in_area` when the rotation has a Hunting Area) until they come back, so nothing is left paused or claimed if it is cancelled half-way. When they never come back, it takes a user-held Pause on everything it stops before its own blocks release.
+`CheckMobsStillSpawn` is the worked takeover: when mobs stop spawning it holds a Claim on `DESTINATION` with `wander` (`wander_in_area` when the rotation has a Hunting Area) until they come back, so nothing is left claimed if it is cancelled half-way. It pauses nothing: the Pilot wanders to its points and hits a mob it meets on the way. When they never come back, it takes a user-held Pause on the Pilot and the checks before its Claim is released.
 
 ## Adding a rotation
 
@@ -190,13 +192,22 @@ Add one without touching the others:
 ## Cancelling another's Actions, and taking turns
 
 - An Action names the Actions it cancels in `cancel_tasks`, with `action_names(cls, ign)`, never a string built by hand: `cancel_tasks=action_names(Pilot, self.data.ign)`.
-  That is every Action the class sends: `action_name(cls, ign)`, and one more per name in its `side_actions` (the Pilot's hold is `Pilot(<ign>) hold`), so a canceller cannot miss one.
+  That is every Action the class sends: `action_name(cls, ign)`, and one more per name in its `side_actions` (the Pilot's hold is `Pilot(<ign>) hold`, its casts `Pilot(<ign>) cast`), so a canceller cannot miss one.
   Declare those classes in `cancels = (...)`, as `pauses` is declared; assembly refuses an entry that resolves to nothing.
 - A DecisionMaker that must send one Action at a time holds a `TurnGate` (the Turn Gate, `CONTEXT.md`), made in `setup()` over its Manager lock: `TurnGate(self._proxies.instance(repr(self), "Lock"))`.
   `await gate.enter()` waits for its turn without blocking the event loop (`gate.try_enter()` takes it only when it is free), `gate.releaser` goes in the Action's `callbacks` so Main Process leaves the gate once the Action is done, `await gate.leave()` leaves it for a decision that sends nothing, and `on_start()` calls `gate.reset()`.
-  `MobsHitting` is the example.
-  `gate.leave_now()` leaves it without yielding, for a decision that must not give the event loop away before it ends (the `Pilot`, checking that its Atomic move is done).
+  `gate.leave_now()` leaves it without yielding, for a decision that must not give the event loop away before it ends (the `Pilot`, checking that its Atomic move or cast is done).
+  The `Pilot` is the example: its Atomic moves and its casts take one gate, so a cast never cuts an Atomic move.
 - An Action that keeps keys down (`controller.hold_keys`, Desired Keys in `CONTEXT.md`) takes no Turn Gate: send it with `supersedes_itself=True`, and each newer request replaces the running hold instead of cancelling it. The hold releases its keys when its lease lapses, so renew it from every decision; the `Pilot` is the example.
+
+## A worker thread beside the loop
+
+A DecisionMaker may move slow work off the event loop with `asyncio.to_thread` (the Pilot plans there), but `BotData` and the Providers are made for the loop: name in the module docstring every Provider the worker touches, and keep everything else on the loop.
+
+- **The Pilot's worker** (`_think`) touches the targeting policy, `DestinationProvider.target()`: it refreshes `DESTINATION`, emits `destination.target`, and the `hunting_area` source reads `AREA_PRESENCE` and the graph's travel times; then `PathingProvider.plan`.
+  The loop touches the same keys meanwhile (`AreaWatch` reads `AREA_PRESENCE`, `CheckMobsStillSpawn` and `AreaWatch` claim `DESTINATION`).
+- **One worker at a time.** A decision a Pause cancels leaves its worker running; the Pilot's lock (`_thinking`) makes the next one wait for it, so a quick resume never plans beside it.
+- **Hitting stays on the loop.** The attack an Observation offers is read from that Observation and keys the loop reads (`ATTACKS`, `FACING`, `ON_SCREEN_POSITION`), never from the worker.
 
 ## Signals
 
@@ -253,7 +264,6 @@ class CheckStillInMap(DecisionMaker):
         Pilot,
         "maple.decision_makers.ensure_still_in_map.CheckStillInMap",
         CheckMobsStillSpawn,
-        MobsHitting,
     )
 
     def __init__(self, metadata, data, pipe, **kwargs):
@@ -269,7 +279,7 @@ class CheckStillInMap(DecisionMaker):
     async def _decide(self):
         ...
         self.pause_for_user(
-            Pilot, CheckStillInMap, CheckMobsStillSpawn, MobsHitting,
+            Pilot, CheckStillInMap, CheckMobsStillSpawn,
             reason=f"not on {self.map_name}",
         )
         self._reactions.react("advanced")
@@ -285,7 +295,7 @@ What each part shows:
    Each declares the keys it reads as `reads`, and the DecisionMaker spreads them into its own, so it reads nothing undeclared.
    A helper may share state across holders: `Reactions.react` keeps one 10 s cooldown for every holder in the process.
 3. **It stops others with a Pause.**
-   It stops four classes until a human looks, itself included, with a user-held Pause, declared in `pauses`.
+   It stops three classes until a human looks, itself included, with a user-held Pause, declared in `pauses`.
    Its own class is a dotted path there, since a class cannot name itself in its own body.
    Only Discord `RESUME` releases it.
 4. **`__init__` only builds; `setup()` reads.**
