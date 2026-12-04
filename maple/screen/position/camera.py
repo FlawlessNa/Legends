@@ -20,12 +20,15 @@ cameras.
 **Above 1:1** the client draws the play area `PLAY_AREA_HEIGHT` high and
 upscales it bilinearly, which destroys exact colours. A masked normalised
 correlation at 1/`COARSE` proposes `COARSE_CANDIDATES` cameras, or the seed is
-the one candidate (searched ±`SEEDED_REACH`). Each is climbed by its **near
-share**: the share of sampled frame pixels within `NEAR_TOLERANCE` levels per
-channel of the render upscaled bilinearly, as the client upscales it, with the
-camera there. The best is accepted at `MIN_NEAR_SHARE`, `MIN_NEAR_SHARPNESS`
-times its 8 neighbours. A seed that isn't accepted falls back to the
-correlation over the whole map.
+the one candidate. Each is climbed by its **near share**: the share of sampled
+frame pixels within `NEAR_TOLERANCE` levels per channel of the render upscaled
+bilinearly, as the client upscales it, with the camera there. The best is
+accepted at `MIN_NEAR_SHARE`, `MIN_NEAR_SHARPNESS` times its 8 neighbours. The
+seed is climbed from itself first, then, if that isn't accepted, from the best
+of a grid ±`SEEDED_REACH` around it, and only then does it fall back to the
+correlation over the whole map. Between two Observations the camera moves a few
+pixels (R2: 4 at the median, #721), well inside the near share's slope, so the
+first climb is usually the read, at a quarter of the grid's cost.
 
 **The play area's width above 1:1 is measured, not known.** The client
 doesn't say how big it draws the play area. The two whole widths nearest
@@ -163,6 +166,9 @@ above 1:1 (nor used by the correlation)."""
 _NEIGHBOURS: Final = tuple(
     (dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy
 )
+
+type _Scores = dict[tuple[int, int, int], tuple[float, int]]
+"""Near shares and opaque counts, by camera `x`, `y` and play area width."""
 
 type _Window = tuple[int, int, int, int]
 """Cameras from `(x0, y0)` to `(x1, y1)`, inclusive, in render px."""
@@ -496,9 +502,11 @@ class _RenderIndex:
         ys = rng.integers(0, int(height * (1 - UI_BAND)), NEAR_SAMPLES)
         xs = rng.integers(0, width, NEAR_SAMPLES)
         tried: list[str] = []
+        scores: _Scores = {}
         searches: list[tuple[str, list[tuple[int, int]], int]] = []
         if seed is not None:
-            searches.append(("scaled seeded", [seed], SEEDED_REACH))
+            searches.append(("scaled seeded", [seed], 0))
+            searches.append(("scaled seeded grid", [seed], SEEDED_REACH))
         searches.append(("scaled global", [], COARSE))
         view = (round(width * PLAY_AREA_HEIGHT / height), PLAY_AREA_HEIGHT)
         for method, candidates, reach in searches:
@@ -508,7 +516,7 @@ class _RenderIndex:
                 tried.append(f"{method}: no candidate")
                 continue
             found, play_area = self._climb_scaled(
-                bgr, candidates, reach, widths, ys, xs
+                bgr, candidates, reach, widths, (ys, xs), scores
             )
             summary = (
                 f"{method}: {len(candidates)} candidates, play area "
@@ -530,13 +538,20 @@ class _RenderIndex:
         candidates: list[tuple[int, int]],
         reach: int,
         widths: tuple[int, ...],
-        ys: NDArray[np.int64],
-        xs: NDArray[np.int64],
+        samples: tuple[NDArray[np.int64], NDArray[np.int64]],
+        scores: _Scores,
     ) -> tuple[_Found, tuple[int, int]]:
-        """The best camera near any candidate, by near share, and the play
-        area width that draws it best."""
+        """
+        The best camera near any candidate, by near share, and the play area
+        width that draws it best.
+
+        :param samples: The frame pixels sampled, `(ys, xs)`.
+        :param scores: The near shares already counted on these samples, by
+            camera and width, added to as more are: one read's searches share
+            them.
+        """
         height, width = bgr.shape[:2]
-        scores: dict[tuple[int, int, int], tuple[float, int]] = {}
+        ys, xs = samples
 
         def near(cam: tuple[int, int], view_w: int) -> tuple[float, int]:
             key = (cam[0], cam[1], view_w)

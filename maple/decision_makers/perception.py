@@ -205,7 +205,10 @@ class Senses:
 
 
 def perceive(
-    frame: Frame, senses: Senses, previous: Observation | None = None
+    frame: Frame,
+    senses: Senses,
+    previous: Observation | None = None,
+    stages: dict[str, float] | None = None,
 ) -> Observation:
     """
     The Observation of `frame`. Runs each detection model once, reads the
@@ -214,12 +217,16 @@ def perceive(
     :param senses: What reads the frame.
     :param previous: The Observation before this one, whose minimap box is
         kept when this frame's minimap is not read.
+    :param stages: Given, it gets the seconds each stage took, by `STAGES`
+        name (`perception.rate`, #721).
     """
+    lap = _Lap(stages)
     minimap = (
         Reading.unsure(frame.captured_at, "no minimap reader")
         if senses.minimap is None
         else senses.minimap.read(frame)
     )
+    lap("minimap")
     minimap_box = (
         minimap.value.bounds
         if minimap.status is Status.READ and minimap.value is not None
@@ -228,16 +235,23 @@ def perceive(
         else previous.minimap_box
     )
     chat = None if senses.chat is None else senses.chat.region(frame)
+    lap("chat")
     width, height = frame.client_size
     play_area = Box(
         left=0, right=width, top=0, bottom=height if chat is None else chat.top
     )
     position, failure = _position(frame, minimap, senses)
     fused = None if senses.fusion is None else senses.fusion.last
+    # The fusion's read is this frame's only when the position was read.
+    camera_s = 0.0 if fused is None or senses.position is None else fused.camera_s
+    lap.split("camera", "position", camera_s)
     camera = None if fused is None else fused.camera
     hide = [region for region in (minimap_box, chat) if region is not None]
     on_screen = on_screen_box(frame, senses, fused, position, hide)
     on_rope, airborne = footing(position, senses.world_map)
+    lap("on_screen")
+    mobs = _mobs(frame, senses, camera)
+    lap("mobs")
     return Observation(
         frame=frame,
         camera=camera,
@@ -249,8 +263,37 @@ def perceive(
         on_screen=on_screen,
         on_rope=on_rope,
         airborne=airborne,
-        mobs=_mobs(frame, senses, camera),
+        mobs=mobs,
     )
+
+
+#: `perceive`'s stages, in the order it runs them.
+STAGES = ("minimap", "chat", "camera", "position", "on_screen", "mobs")
+
+
+class _Lap:
+    """Times `perceive`'s stages one after the other into `stages`, if any."""
+
+    def __init__(self, stages: dict[str, float] | None) -> None:
+        self._stages = stages
+        self._last = time.perf_counter()
+
+    def __call__(self, stage: str) -> None:
+        """`stage` ends now: it took the time since the last one ended."""
+        now = time.perf_counter()
+        if self._stages is not None:
+            self._stages[stage] = now - self._last
+        self._last = now
+
+    def split(self, first: str, rest: str, first_took: float) -> None:
+        """A stage that ends now, of which `first_took` seconds were `first`'s
+        and the remainder `rest`'s."""
+        now = time.perf_counter()
+        if self._stages is not None:
+            took = now - self._last
+            self._stages[first] = min(first_took, took)
+            self._stages[rest] = took - self._stages[first]
+        self._last = now
 
 
 def _position(

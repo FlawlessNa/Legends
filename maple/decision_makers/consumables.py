@@ -107,8 +107,10 @@ class UseAndCheckConsumable(DecisionMaker, ABC, metaclass=ThrottleMeta):
         are read by `maple.screen.quick_slots`; `QuickSlots.slot(n)` resolves the
         `Quick slots` setting's numbers to them. Until then, the quick slots
         last read are kept, and a misread is only logged (`HeldReading`).
+
+        Read on the latest Observation's frame, which the next cycle reads
+        again: a refresh would block the loop for a pass or two (#721).
         """
-        self.refresh(FRAME)
         self._quick_slots(self.refresh(QUICK_SLOTS_READING))
 
 

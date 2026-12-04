@@ -307,6 +307,39 @@ def test_a_model_run_and_a_cache_hit_each_record_a_pass(
     }
 
 
+def test_the_cache_answers_the_same_pixels_and_not_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The cache is keyed on the pixels and the threshold, compared rather than
+    hashed (#721): the same array or an equal copy is a hit; one changed pixel,
+    or another threshold, runs the model again.
+    """
+    monkeypatch.setattr(in_game_visuals, "emit_event", lambda *_, **__: None)
+    runs: list[int] = []
+
+    def model(img: np.ndarray, **kwargs: object) -> list[Results]:
+        runs.append(1)
+        return [Results(orig_img=img, path="", names={0: "_Detected"})]
+
+    monkeypatch.setattr(_Detected, "detection_model", model)
+    InGameDetectionVisuals.register_cache_id(4322)
+    image = np.zeros((40, 60, 3), np.uint8)
+    changed = image.copy()
+    changed[39, 59, 2] = 1
+
+    for shown, threshold in (
+        (image, 0.5),
+        (image, 0.5),
+        (image.copy(), 0.5),
+        (changed, 0.5),
+        (changed, 0.6),
+    ):
+        _Detected.run_detection_model(4322, shown, threshold)
+
+    assert len(runs) == 3
+
+
 def test_two_threads_detecting_one_frame_run_the_model_once_one_after_the_other(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

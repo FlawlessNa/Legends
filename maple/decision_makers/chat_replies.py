@@ -355,7 +355,9 @@ class ChatReplies(DecisionMaker):
 
     async def _decide(self) -> None:
         self._take_typed()
-        self.refresh(FRAME)
+        # The latest Observation's frame: a refresh would block the loop for a
+        # pass or two (#721), and the reader returns only lines new since the
+        # last frame it read, so a frame read twice gives none.
         reading = self.refresh(CHAT_LINES)
         self._log_status(reading)
         if reading.value is not None:

@@ -10,8 +10,10 @@ Observation reads it once, and `MinimapProvider` serves its keys from it.
 """
 
 import asyncio
+import dataclasses
 import random
 import threading
+import time
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -26,6 +28,7 @@ from botting.core import (
     Key,
     Provider,
     Providers,
+    SignalBoard,
     WindowProvider,
 )
 from botting.core.supervisor import resolve_pauses
@@ -98,13 +101,24 @@ def _minimised() -> Frame:
 
 
 class _Client:
-    """The client's capture: it shows `shown`, which a test changes."""
+    """
+    The client's capture: it shows `shown`, which a test changes. When `live`,
+    each grab takes `delay` seconds and is stamped with the time it ends, as a
+    capture and a model's pass would be; it counts its grabs.
+    """
 
     def __init__(self, shown: Frame) -> None:
         self.shown = shown
+        self.live = False
+        self.delay = 0.0
+        self.grabs = 0
 
     def grab(self, handle: int) -> Frame:
-        return self.shown
+        self.grabs += 1
+        if not self.live:
+            return self.shown
+        time.sleep(self.delay)
+        return dataclasses.replace(self.shown, captured_at=time.monotonic())
 
 
 class _Proxies:
@@ -138,7 +152,8 @@ def _serving(
     mobs, and the client's chat keys. Perception is built by what needs it.
     """
     data = BotData("Tester")
-    providers = Providers(data, pipe, _Proxies(), {})  # pyright: ignore[reportArgumentType] - a stand-in
+    proxies: Any = _Proxies()  # a stand-in for Main Process's
+    providers = Providers(data, pipe, proxies, {}, signals=SignalBoard(time.monotonic))
     providers.add(WindowProvider, handle=1)
     providers.add(ScreenReadersProvider, sprites=sprites(), minimap=reader(map_id))
     providers.add(
@@ -175,34 +190,69 @@ def _check(
     data = _serving(pipe, map_id)
     _ensure(data, PerceptionProvider)  # what assembly builds for its `FRAME`
     check = CheckStillInMap({}, data, pipe)  # pyright: ignore[reportArgumentType] - no Manager needed
+    assert data.providers is not None
+    check._signals = data.providers.signals  # pyright: ignore[reportPrivateUsage] - as the Bot wires it
     check.setup()
     return check
+
+
+def _checks(check: CheckStillInMap) -> bool:
+    """The check, on the latest Observation's frame, as a decision's first is."""
+    return check._perform_check(check.read(FRAME))  # pyright: ignore[reportPrivateUsage]
+
+
+def _deciding(check: CheckStillInMap) -> int:
+    """
+    One decision of `check`, with the perception task running beside it, as a
+    Bot runs it; how many times a 10 ms ticker ran on the loop meanwhile.
+    """
+    assert check.data.providers is not None
+    perceiving = check.data.providers.get(PerceptionProvider)
+    ticks = 0
+
+    async def ticker() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+
+    async def scenario() -> None:
+        tasks = [asyncio.create_task(perceiving.run()), asyncio.create_task(ticker())]
+        try:
+            await check._decide()  # pyright: ignore[reportPrivateUsage]
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    asyncio.run(scenario())
+    return ticks
 
 
 def test_with_a_map_id_the_check_passes_on_the_maps_own_minimap(
     client: _Client, pipe: MockType
 ) -> None:
-    assert _check(client, pipe, _minimap(CANVAS), MAP_ID)._perform_check()
+    assert _checks(_check(client, pipe, _minimap(CANVAS), MAP_ID))
 
 
 def test_with_a_map_id_the_check_fails_on_another_maps_minimap(
     client: _Client, pipe: MockType
 ) -> None:
-    assert not _check(client, pipe, _minimap(OTHER_CANVAS), MAP_ID)._perform_check()
+    assert not _checks(_check(client, pipe, _minimap(OTHER_CANVAS), MAP_ID))
 
 
 def test_without_a_map_id_the_check_only_asks_that_the_minimap_is_shown(
     client: _Client, pipe: MockType
 ) -> None:
-    assert _check(client, pipe, _minimap(OTHER_CANVAS), None)._perform_check()
-    assert not _check(client, pipe, frame(screen()), None)._perform_check()
+    assert _checks(_check(client, pipe, _minimap(OTHER_CANVAS), None))
+    assert not _checks(_check(client, pipe, frame(screen()), None))
 
 
 @pytest.mark.parametrize("map_id", [MAP_ID, None])
 def test_a_minimised_minimap_fails_the_check(
     client: _Client, pipe: MockType, map_id: int | None
 ) -> None:
-    assert not _check(client, pipe, _minimised(), map_id)._perform_check()
+    assert not _checks(_check(client, pipe, _minimised(), map_id))
 
 
 def test_the_check_names_the_map_as_the_client_does() -> None:
@@ -219,17 +269,50 @@ def test_a_covered_minimap_fails_the_check(client: _Client, pipe: MockType) -> N
     draw_minimap(pixels, 250, 20, canvas=CANVAS)
     occlude(pixels, 250, 20, 6, 72)
 
-    assert not _check(client, pipe, frame(pixels), MAP_ID)._perform_check()
-    assert not _check(client, pipe, frame(pixels), None)._perform_check()
+    assert not _checks(_check(client, pipe, frame(pixels), MAP_ID))
+    assert not _checks(_check(client, pipe, frame(pixels), None))
 
 
-def test_each_check_looks_at_a_fresh_frame(client: _Client, pipe: MockType) -> None:
-    """Not one served from the frame's 0.1 s cache: the map may just have changed."""
+def test_a_check_on_the_map_reads_the_latest_observation_and_captures_nothing(
+    client: _Client, pipe: MockType
+) -> None:
+    """
+    A refresh would block the loop for the pass in flight and its own, every
+    3 s (#721): the first check reads the Observation the task last made.
+    """
     check = _check(client, pipe, _minimap(CANVAS), MAP_ID)
-    assert check._perform_check()
+    grabs = client.grabs
+    emitted: list[str] = []
+    check.emit = lambda kind, *_, **__: emitted.append(kind)  # type: ignore[method-assign]
 
-    client.shown = _minimap(OTHER_CANVAS)
-    assert not check._perform_check()
+    asyncio.run(check._decide())  # pyright: ignore[reportPrivateUsage]
+
+    assert client.grabs == grabs
+    assert emitted == []
+
+
+def test_the_check_after_recovering_awaits_a_frame_captured_after_it_while_the_loop_runs(
+    client: _Client, pipe: MockType, mocker: MockerFixture
+) -> None:
+    """
+    The recovery's effect must be on the frame the check reads again, so it
+    waits for one captured after it: without blocking the loop, through a
+    200 ms pass (#721).
+    """
+    check = _check(client, pipe, _minimap(OTHER_CANVAS), MAP_ID)
+    client.live = True
+    client.delay = 0.2
+
+    def recover() -> None:
+        client.shown = _minimap(CANVAS)
+
+    mocker.patch.object(check, "_recovery", side_effect=recover)
+    paused = mocker.patch.object(check, "pause_for_user")
+
+    ticks = _deciding(check)
+
+    paused.assert_not_called()
+    assert ticks >= 15, "the loop ran while the check waited for its frame"
 
 
 def test_off_the_map_after_recovering_it_stops_the_same_classes_until_resume(
@@ -244,8 +327,9 @@ def test_off_the_map_after_recovering_it_stops_the_same_classes_until_resume(
     recovered = mocker.patch.object(check, "_recovery")
     paused = mocker.patch.object(check, "pause_for_user")
     reacted = mocker.patch.object(check._reactions, "react")
+    client.live = True
 
-    asyncio.run(check._decide())
+    _deciding(check)
 
     recovered.assert_called_once_with()
     paused.assert_called_once_with(
@@ -269,8 +353,9 @@ def test_back_on_the_map_after_recovering_it_pauses_nothing(
     mocker.patch.object(check, "_recovery", side_effect=recover)
     paused = mocker.patch.object(check, "pause_for_user")
     emitted = mocker.patch.object(check, "emit")
+    client.live = True
 
-    asyncio.run(check._decide())
+    _deciding(check)
 
     paused.assert_not_called()
     assert [call.args[0] for call in emitted.call_args_list] == [

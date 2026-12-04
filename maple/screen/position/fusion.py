@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import enum
 import math
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import cached_property
@@ -147,6 +148,8 @@ class Fusion:
         outside the window: our tag off our character, or the minimap wrong.
     :ivar box: The chosen character's box, in client px
         (`CharacterSighting.box`); `None` unless the position is `fused`.
+    :ivar camera_s: Seconds the camera read took: most of a read above 1:1
+        (#721); 0 when the camera wasn't asked.
     """
 
     position: Reading[VirtualPosition]
@@ -157,6 +160,7 @@ class Fusion:
     by_tag: bool = False
     own_elsewhere: bool = False
     box: Box | None = None
+    camera_s: float = 0.0
 
 
 def feet_of_marker(
@@ -328,7 +332,9 @@ class PositionFusion:
             position = VirtualPosition(mx, my, PositionSource.COARSE)
             return replace(seen, position=Reading.read(position, at, why))
 
+        began = time.perf_counter()
         camera = self._camera.read(frame, self._last_camera)
+        seen = replace(seen, camera_s=time.perf_counter() - began)
         if camera.value is None:
             return coarse(f"camera {camera.status.value}: {camera.detail}")
         cam = self._last_camera = self._read_camera = camera.value

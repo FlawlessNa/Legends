@@ -50,6 +50,9 @@ from maple.decision_makers.providers import (
     ScreenReadersProvider,
 )
 from maple.decision_makers.providers import minimap as minimap_provider
+from maple.decision_makers.providers.perception import (
+    _Pass,  # pyright: ignore[reportPrivateUsage]
+)
 from maple.decision_makers.providers.sources import hunting_area, smart
 from maple.screen.position import Fusion, PositionSource, VirtualPosition
 from maple.telemetry_events import PERCEPTION_RATE, PerceptionRatePayload
@@ -330,7 +333,7 @@ def test_an_observation_older_than_the_one_served_is_not_published(
     )
     announced = rig.board.last(OBSERVATION_READY, by=_Waiter())
 
-    rig.provider._publish(older, 0.01)  # pyright: ignore[reportPrivateUsage]
+    rig.provider._publish(_Pass(older, 0.01, {}, 0.0))  # pyright: ignore[reportPrivateUsage]
 
     assert rig.data.read(OBSERVATION) is served
     assert rig.board.last(OBSERVATION_READY, by=_Waiter()) is announced
@@ -396,6 +399,10 @@ def test_perception_rate_sums_up_each_second(
     assert all(gap >= 20 for gap in rate["gaps_ms"])
     assert 20 <= rate["pass_median_ms"] <= rate["pass_max_ms"]
     assert rate["age_median_ms"] <= rate["age_max_ms"]
+    # Each stage of a pass, and the mobs' 20 ms model among them (#721).
+    assert list(rate["stage_median_ms"]) == ["capture", *perception.STAGES]
+    assert 20 <= rate["stage_median_ms"]["mobs"] <= rate["stage_max_ms"]["mobs"]
+    assert set(rate["wait_median_ms"]) == set(rate["wait_max_ms"]) == {"worker", "loop"}
 
 
 # --- the last box found -------------------------------------------------------------
