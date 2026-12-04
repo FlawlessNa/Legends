@@ -15,7 +15,6 @@ from maple.telemetry_events import (
 )
 
 from .ensure_mob_still_spawn import CheckMobsStillSpawn
-from .mobs_hitting import MobsHitting
 from .pilot import Pilot
 from .providers import (
     FRAME,
@@ -64,7 +63,6 @@ class CheckStillInMap(DecisionMaker):
         Pilot,
         "maple.decision_makers.ensure_still_in_map.CheckStillInMap",
         CheckMobsStillSpawn,
-        MobsHitting,
     )
 
     def __init__(
@@ -106,7 +104,6 @@ class CheckStillInMap(DecisionMaker):
                     Pilot,
                     CheckStillInMap,
                     CheckMobsStillSpawn,
-                    MobsHitting,
                     reason=f"not on {self.map_name}",
                 )
                 self._reactions.react("advanced")

@@ -68,7 +68,7 @@ generic; the Observation and `perceive` are `maple`'s
   model and captures nothing.
 - **Our box is kept for its fallback.** Each Observation's box is stored in
   `ON_SCREEN_POSITION` as it is published, so `peek(ON_SCREEN_POSITION)` is
-  the last box found, which `MobsHitting` and the smart source fall back on.
+  the last box found, which the Pilot's hitting and the smart source fall back on.
 - **A Pause does not stop it.** The task runs beside the Supervisor, so a
   paused Bot keeps capturing and running the models.
 - **A refresh waits for a new frame.** `refresh(OBSERVATION)`, or of a key
@@ -142,16 +142,22 @@ amendment) instead of a compiled script.
 - On every reconcile it calls its request's `result_callbacks` with a
   `HoldReport`: the direction keys held since the last one, and for how long.
 
-**Who moves.** The Pilot (`maple/decision_makers/pilot.py`) is the one
-DecisionMaker that moves the character, with one decision per Observation.
+**Who moves and hits.** The Pilot (`maple/decision_makers/pilot.py`) is the
+one DecisionMaker that moves the character and hits mobs, with one decision
+per Observation.
 A walk is a hold, `Pilot(<ign>) hold`, renewed by each decision with a lease
 of 3 times the p90 of the last 20 Observation gaps (0.3–1.5 s). An Atomic
 move is `compile_and_send` at its take-off, `Pilot(<ign>)` through its Turn
-Gate, and it cancels the Pilot's own hold first. It plans in a worker thread,
-never on the loop, and only for a Replan reason (`CONTEXT.md`). While the
-client state shows a higher priority than its own, it sends nothing, so a
-rival's Action is never superseded by its hold; whatever cancels the Pilot
-names both its Actions (`action_names`). `TrialRunner` and the movement
+Gate, and it cancels the Pilot's own hold first. A cast is `Pilot(<ign>) cast`
+(`hitting.send_cast`, priority `HITTING`), sent on the first Observation that
+offers an Attack, before any planning, through the same Turn Gate, so it waits
+for an Atomic move in flight and cuts only the hold; its facing tap reads the
+ledger's facing at dispatch and presses nothing when it already matches.
+It plans in a worker thread, never on the loop, and only for a Replan reason
+(`CONTEXT.md`). It waits on its own move or cast in flight first; then, while
+the client state shows a higher priority than its moves', it sends nothing, so
+a rival's Action is never superseded by its hold; whatever cancels the Pilot
+names all its Actions (`action_names`). `TrialRunner` and the movement
 playground still send whole Movement Plans as scripts.
 
 **The client state** is the way back, Main → Engine

@@ -33,7 +33,7 @@ from botting.screen import Reading
 from maple.actions import DEFAULT_CHAT_KEYS, priorities, reply_in_chat
 from maple.bots.training import TrainingBot
 from maple.chat_replies.relay import _Answer
-from maple.decision_makers import MobsHitting, PetFood, Pilot
+from maple.decision_makers import PetFood, Pilot
 from maple.decision_makers import chat_replies as module
 from maple.decision_makers.chat_replies import (
     GM_STOPS,
@@ -61,7 +61,7 @@ from tests.test_maple.serving import assemble, serve
 IGN = "Mapler"
 HANDLE = 4242
 KEYS = {**DEFAULT_CHAT_KEYS, "general": "g"}
-TRAINING: tuple[type[DecisionMaker], ...] = (Pilot, MobsHitting, PetFood)
+TRAINING: tuple[type[DecisionMaker], ...] = (Pilot, PetFood)
 """The other DecisionMakers of the bot: what a GM's line stops."""
 
 
@@ -385,7 +385,7 @@ def test_a_whisper_is_answered_on_whisper_with_the_characters_keys(
     assert request.cancel_tasks == [
         f"Pilot({IGN})",
         f"Pilot({IGN}) hold",
-        f"MobsHitting({IGN})",
+        f"Pilot({IGN}) cast",
     ]
 
 
@@ -940,7 +940,7 @@ def test_a_gm_line_raises_the_alarm_at_once_and_stops_training(
     assert alarm["kind"] == "gm"
     [(_, alert)] = [(t, r) for t, r in h.requests if r.identifier.endswith("GM alert")]
     assert alert.discord_request is not None
-    assert h.paused() == ["Pilot", "MobsHitting", "PetFood"]
+    assert h.paused() == ["Pilot", "PetFood"]
 
 
 def test_a_gm_is_answered_first_with_the_gm_section_and_rings(
@@ -971,7 +971,7 @@ def test_a_gms_later_whisper_is_a_gm_line_too(harness: Callable[..., Harness]) -
         await h.cycle(line(ChatKind.WHISPER, "Zed", "hello?"))
 
     scenario(body)
-    assert h.paused() == ["Pilot", "MobsHitting", "PetFood"]
+    assert h.paused() == ["Pilot", "PetFood"]
 
 
 def test_resume_gives_back_exactly_what_the_gm_stopped(
@@ -985,7 +985,7 @@ def test_resume_gives_back_exactly_what_the_gm_stopped(
         await h.cycle(gm_line())
 
     scenario(body)
-    assert h.paused() == ["Pilot", "MobsHitting", "PetFood"], "once"
+    assert h.paused() == ["Pilot", "PetFood"], "once"
     assert len(h.resume()) == len(TRAINING)
     assert h.paused() == []
     assert h.resume() == [], "a RESUME with no GM gives back nothing"

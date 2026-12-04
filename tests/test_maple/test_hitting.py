@@ -1,15 +1,15 @@
 """
-`MobsHitting` on the attack list (#638, spec #631 § 4 "On screen" and § 6):
-what it declares, which attack a decision casts and which way it faces, the
-cast it sends, and the order a decision takes its turn in.
+The Pilot's hitting (`hitting.Hitting`, #710; before it, the DecisionMaker that
+hit mobs, #638, spec #631 § 4 "On screen" and § 6): which attack an Observation offers and which way
+it faces, the cast it builds, and what it records. The order a decision takes,
+and the cast's Action, are the Pilot's (`test_pilot.py`).
 
-A decision runs against stand-ins for its keys, its gate and the Observation
-it takes its mobs from (#706): no game client, no Manager, no Main Process. The attacks are the swordsman's,
+A look runs against stand-ins for the Pilot's keys and the Observation it takes
+its mobs from (#706): no game client, no Manager, no Main Process. The attacks are the swordsman's,
 armed on `test_reach`'s fixture (`swordOL`'s real boxes), so Power Strike and
 Slash Blast reach (-73, -30) -> (-22, -16) facing left.
 """
 
-import asyncio
 import logging
 from collections.abc import Sequence
 from types import SimpleNamespace
@@ -19,27 +19,22 @@ import numpy as np
 import pytest
 from pytest_mock import MockerFixture
 
-from botting.controller.inputs.held_keys_ledger import InputState
+from botting.controller.inputs.held_keys_ledger import HeldKeysLedger, InputState
 from botting.core import (
-    ActionRequest,
     BotData,
     Key,
     StartupRefused,
 )
-from botting.core.supervisor import resolve_cancels
 from botting.models_abstractions import base_skill
 from botting.utilities import Box
 from maple.bots.training import TrainingBot
 from maple.decision_makers import Pilot
-from maple.decision_makers.mobs_hitting import PARTIAL_REACH_EVERY, MobsHitting
+from maple.decision_makers.hitting import PARTIAL_REACH_EVERY, Hitting, send_cast
 from maple.decision_makers.perception import SeenMob
 from maple.decision_makers.providers import (
     ATTACKS,
     CHAT_READER,
     FACING,
-    HANDLE,
-    MOBS,
-    OBSERVATION,
     ON_SCREEN_POSITION,
     Attack,
     Facing,
@@ -107,52 +102,15 @@ def mirrored(mob: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
 # --- what it declares -----------------------------------------------------------
 
 
-def test_it_has_no_mixin_in_its_class_hierarchy() -> None:
-    assert not [c for c in MobsHitting.__mro__ if c.__name__.endswith("Mixin")]
-
-
-def test_it_reads_the_attacks_and_the_on_screen_position_and_cancels_the_rotation() -> (
-    None
-):
-    assert {ATTACKS, FACING, ON_SCREEN_POSITION} <= set(MobsHitting.reads)
-    assert resolve_cancels([MobsHitting])[MobsHitting] == {Pilot}
+def test_the_pilot_reads_the_attacks_and_the_on_screen_position() -> None:
+    assert {ATTACKS, FACING, ON_SCREEN_POSITION, CHAT_READER} <= set(Pilot.reads)
 
 
 def test_the_on_screen_position_is_the_observations() -> None:
     assert ON_SCREEN_POSITION.provider is PerceptionProvider
-    assert OBSERVATION in MobsHitting.reads
 
 
 # --- stand-ins ------------------------------------------------------------------
-
-
-class _Gate:
-    """Records the turns a decision takes, in `log`, as the real gate is used."""
-
-    def __init__(self, log: list[str]) -> None:
-        self.log = log
-
-    async def enter(self) -> None:
-        self.log.append("enter")
-
-    async def leave(self) -> None:
-        self.log.append("leave")
-
-    def releaser(self) -> None:
-        self.log.append("released")
-
-    def reset(self) -> None:
-        self.log.append("reset")
-
-
-class _Pipe:
-    def __init__(self, log: list[str]) -> None:
-        self.log = log
-        self.sent: list[ActionRequest] = []
-
-    def send(self, request: ActionRequest) -> None:
-        self.log.append("send")
-        self.sent.append(request)
 
 
 class _Clock:
@@ -163,8 +121,34 @@ class _Clock:
         return self.now
 
 
+class _Pilot:
+    """What `Hitting` reads, peeks and emits through: the Pilot's stand-in."""
+
+    def __init__(self, values: dict[Key[Any], Any]) -> None:
+        self.values = values
+        self.data = BotData(IGN)
+        self.correlation_id: str | None = "decision"
+        self.events: list[tuple[str, dict[str, Any]]] = []
+        #: Each record's Correlation ID: its decision's, as `emit` stamps it.
+        self.ids: list[tuple[str, str | None]] = []
+        self.peeked: Sequence[int] | None = None
+
+    def read(self, key: Key[Any]) -> Any:  # noqa: ANN401 - any key's value
+        return self.values[key]
+
+    def peek(self, key: Key[Any]) -> Any:  # noqa: ANN401 - any key's value
+        return self.peeked if key is ON_SCREEN_POSITION else None
+
+    def emit(self, event: str, payload: Any, *args: object, **kwargs: object) -> None:  # noqa: ANN401 - any payload
+        self.events.append((event, payload))
+        self.ids.append((event, self.correlation_id))
+
+    def __str__(self) -> str:
+        return f"Pilot({IGN})"
+
+
 class _Hitting:
-    """A `MobsHitting` past `setup()`, and what it did."""
+    """A `Hitting` past `setup()`, and what it did."""
 
     def __init__(
         self,
@@ -178,153 +162,117 @@ class _Hitting:
         client: tuple[int, int] = CLIENT,
         chat_top: int | None = None,
     ) -> None:
-        self.log: list[str] = []
-        self.events: list[tuple[str, dict[str, Any]]] = []
-        #: Each record's Correlation ID: its decision's, as `emit` stamps it.
-        self.ids: list[tuple[str, str | None]] = []
         self.clock = _Clock()
-        self.pipe = _Pipe(self.log)
         self.mobs = list(mobs)
-        hitting = MobsHitting({}, BotData(IGN), self.pipe, clock=self.clock)  # pyright: ignore[reportArgumentType] - stand-ins
-        hitting.attacks = attacks
-        hitting.gate = _Gate(self.log)  # pyright: ignore[reportAttributeAccessIssue] - a stand-in
+        self.on_ladder = on_ladder
+        self.pilot = _Pilot(
+            {CHAT_READER: mocker.Mock(), FACING: facing, ATTACKS: attacks}
+        )
+        hitting = Hitting(self.pilot, self.clock)  # pyright: ignore[reportArgumentType] - a stand-in
+        hitting.setup()
+        self.hitting = hitting
+        self.on_screen = None if on_screen is None else tuple(on_screen)
         width, height = client
-        frame = SimpleNamespace(
+        self.frame = SimpleNamespace(
             pixels=np.zeros((height, width, 3), np.uint8),
             client_size=client,
             origin=CLIENT_ORIGIN,
             captured_at=FRAME_AT,
         )
-
-        def observation() -> object:
-            self.log.append("observe")
-            return observed(
-                frame,
-                play_area=Box(
-                    left=0,
-                    right=width,
-                    top=0,
-                    bottom=height if chat_top is None else chat_top,
-                ),
-                on_screen=None if on_screen is None else tuple(on_screen),
-                on_rope=on_ladder,
-                mobs=tuple(SeenMob(mob) for mob in self.mobs),
-            )
-
-        values: dict[Key[Any], Any] = {
-            HANDLE: 7,
-            OBSERVATION: observation,
-            MOBS: (),
-            CHAT_READER: mocker.Mock(),
-            ON_SCREEN_POSITION: on_screen,
-            FACING: facing,
-            ATTACKS: attacks,
-        }
-        hitting.read = lambda key: values[key]() if key is OBSERVATION else values[key]
-        hitting.peek = lambda key: None
-
-        def emit(event: str, payload: Any, *args: object, **kwargs: object) -> None:  # noqa: ANN401 - any payload
-            self.events.append((event, payload))
-            self.ids.append((event, hitting.correlation_id))
-
-        hitting.emit = emit  # pyright: ignore[reportAttributeAccessIssue] - records
-        self.dm = hitting
+        self.play_area = Box(
+            left=0, right=width, top=0, bottom=height if chat_top is None else chat_top
+        )
+        #: The casts' procedures and arguments.
+        self.sent: list[tuple[Any, tuple[Any, ...]]] = []
 
     def decide(self, correlation_id: str = "decision") -> None:
-        self.dm.correlation_id = correlation_id
-        asyncio.run(self.dm._decide())  # pyright: ignore[reportPrivateUsage]
+        """One look, and the cast it offers, as the Pilot sends it."""
+        self.pilot.correlation_id = correlation_id
+        observation = observed(
+            self.frame,
+            play_area=self.play_area,
+            on_screen=self.on_screen,
+            on_rope=self.on_ladder,
+            mobs=tuple(SeenMob(mob) for mob in self.mobs),
+        )
+        offer = self.hitting.look(observation, free=not self.on_ladder)
+        if offer is not None:
+            self.sent.append(self.hitting.hit(offer, CLIENT_ORIGIN, 7))
 
     @property
-    def cast(self) -> ActionRequest:
-        [request] = self.pipe.sent
-        return request
+    def cast(self) -> tuple[Any, tuple[Any, ...]]:
+        [cast] = self.sent
+        return cast
+
+    @property
+    def compiler(self) -> Any:  # noqa: ANN401 - a partial
+        return self.cast[1][1]
 
     def cast_skill(self) -> str:
         """The name of the skill the cast sends."""
-        return self.cast.args[1].keywords["skill"].name
+        return self.compiler.keywords["skill"].name
 
     def direction(self) -> str | None:
-        return self.cast.args[1].keywords["direction"]
+        return self.compiler.keywords["direction"]
+
+    @property
+    def events(self) -> list[tuple[str, dict[str, Any]]]:
+        return self.pilot.events
+
+    @property
+    def ids(self) -> list[tuple[str, str | None]]:
+        return self.pilot.ids
 
     def emitted(self, event: str) -> list[dict[str, Any]]:
         return [payload for kind, payload in self.events if kind == event]
 
 
-# --- the turn -------------------------------------------------------------------
+# --- the cast -------------------------------------------------------------------
 
 
-def test_a_decision_waits_for_the_gate_takes_one_observation_then_sends(
+def test_the_cast_is_capped_at_twice_its_cast_time_and_a_second(
     mocker: MockerFixture,
 ) -> None:
     hitting = _Hitting(mocker, mobs=[left_mob(340)])
 
     hitting.decide()
 
-    assert hitting.log == ["enter", "observe", "send"]
-
-
-def test_the_cast_cancels_the_rotation_and_leaves_the_gate_from_main_process(
-    mocker: MockerFixture,
-) -> None:
-    """Today's priority, blocking and cap, and the gate left by the callback."""
-    hitting = _Hitting(mocker, mobs=[left_mob(340)])
-
-    hitting.decide()
-
-    request = hitting.cast
-    assert request.identifier == f"MobsHitting({IGN})"
-    assert request.cancel_tasks == [f"Pilot({IGN})", f"Pilot({IGN}) hold"]
-    assert request.priority == 2
-    assert request.block_lower_priority is True
-    assert request.callbacks == [hitting.dm.gate.releaser]
-    handle, _compiler, timeout = request.args
+    procedure, (handle, _compiler, timeout) = hitting.cast
+    assert procedure is send_cast
     assert handle == 7
     # The attack's own cast time: the weapon's, 699 ms for a sword at speed 4.
     assert timeout == 2 * 0.699 + 1.0
-    assert "leave" not in hitting.log, "the callback leaves the gate"
 
 
 @pytest.mark.parametrize(
-    ("hitting_with", "expected"),
+    "hitting_with",
     [
-        ({"on_ladder": True, "mobs": [left_mob(340)]}, ["enter", "observe", "leave"]),
-        ({"mobs": []}, ["enter", "observe", "leave"]),
-        ({"mobs": [left_mob(340)], "on_screen": None}, ["enter", "observe", "leave"]),
-        (
-            {"mobs": [left_mob(340)], "client": (3000, 2000)},
-            ["enter", "observe", "leave"],
-        ),
+        {"on_ladder": True, "mobs": [left_mob(340)]},
+        {"mobs": []},
+        {"mobs": [left_mob(340)], "on_screen": None},
+        {"mobs": [left_mob(340)], "client": (3000, 2000)},
     ],
     ids=["on a ladder", "no mob", "no character box", "no known play area"],
 )
-def test_a_decision_that_sends_nothing_leaves_the_gate_itself(
-    mocker: MockerFixture, hitting_with: dict[str, Any], expected: list[str]
+def test_an_observation_offers_nothing(
+    mocker: MockerFixture, hitting_with: dict[str, Any]
 ) -> None:
     hitting = _Hitting(mocker, **hitting_with)
 
     hitting.decide()
 
-    assert hitting.log == expected
-    assert not hitting.pipe.sent
+    assert not hitting.sent
 
 
 def test_the_last_box_found_is_used_when_this_read_finds_none(
     mocker: MockerFixture,
 ) -> None:
     hitting = _Hitting(mocker, mobs=[left_mob(340)], on_screen=None)
-    hitting.dm.peek = lambda key: CHARACTER_BOX if key is ON_SCREEN_POSITION else None
+    hitting.pilot.peeked = CHARACTER_BOX
 
     hitting.decide()
 
-    assert hitting.log == ["enter", "observe", "send"]
-
-
-def test_on_start_frees_the_gate(mocker: MockerFixture) -> None:
-    hitting = _Hitting(mocker)
-
-    hitting.dm.on_start()
-
-    assert hitting.log == ["reset"]
+    assert hitting.cast_skill() == "Power Strike"
 
 
 def test_a_client_with_no_known_play_area_is_logged_once_per_session(
@@ -336,22 +284,35 @@ def test_a_client_with_no_known_play_area_is_logged_once_per_session(
         hitting.decide()
         hitting.decide()
 
-    assert not hitting.pipe.sent
+    assert not hitting.sent
     assert len([r for r in caplog.records if "no known play area" in r.message]) == 1
 
 
 # --- setup ----------------------------------------------------------------------
 
 
-def test_a_profile_with_no_attacks_refuses_the_start_naming_attacks(
+def test_a_profile_with_no_attacks_offers_nothing_and_records_nothing(
     mocker: MockerFixture,
 ) -> None:
-    dm = MobsHitting({}, BotData(IGN), _Pipe([]))  # pyright: ignore[reportArgumentType] - stand-ins
-    values: dict[Key[Any], object] = {CHAT_READER: mocker.Mock(), ATTACKS: None}
-    dm.read = lambda key: values[key]
+    """The Pilot moves and never casts: no chat reader is needed either."""
+    pilot = _Pilot({CHAT_READER: None, ATTACKS: None})
+    hitting = Hitting(pilot, _Clock())  # pyright: ignore[reportArgumentType] - a stand-in
+    hitting.setup()
+    frame = SimpleNamespace(client_size=CLIENT, origin=CLIENT_ORIGIN, captured_at=1.0)
+    observation = observed(
+        frame, on_screen=CHARACTER_BOX, mobs=(SeenMob(left_mob(340)),)
+    )
 
-    with pytest.raises(StartupRefused, match=r"`attacks`"):
-        dm.setup()
+    assert hitting.look(observation, free=True) is None
+    assert pilot.events == []
+
+
+def test_attacks_with_no_chat_reader_refuse_the_start(mocker: MockerFixture) -> None:
+    pilot = _Pilot({CHAT_READER: None, ATTACKS: SWORDSMAN})
+    hitting = Hitting(pilot, _Clock())  # pyright: ignore[reportArgumentType] - a stand-in
+
+    with pytest.raises(StartupRefused, match="chat"):
+        hitting.setup()
 
 
 def test_training_skill_refuses_the_start_naming_attacks() -> None:
@@ -442,7 +403,7 @@ def test_a_mob_box_a_pixel_clear_of_the_reach_doesnt_count(
 
     hitting.decide()
 
-    assert not hitting.pipe.sent
+    assert not hitting.sent
 
 
 def test_the_reach_is_cut_at_the_chats_top(mocker: MockerFixture) -> None:
@@ -453,7 +414,7 @@ def test_the_reach_is_cut_at_the_chats_top(mocker: MockerFixture) -> None:
     cut.decide()
 
     assert reached.cast_skill() == "Power Strike"
-    assert not cut.pipe.sent
+    assert not cut.sent
 
 
 def test_the_reach_is_scaled_by_the_frame_over_the_play_area(
@@ -475,7 +436,7 @@ def test_the_reach_is_scaled_by_the_frame_over_the_play_area(
     clear.decide()
 
     assert scaled.cast_skill() == "Power Strike"
-    assert not clear.pipe.sent
+    assert not clear.sent
 
 
 # --- facing ---------------------------------------------------------------------
@@ -490,7 +451,7 @@ def test_a_two_sided_attack_sends_no_facing_prelude(
     hitting.decide()
 
     assert hitting.direction() is None
-    keys = hitting.cast.args[1](InputState()).keys
+    keys = hitting.compiler(InputState()).keys
     assert "h" in keys
     assert not {"left", "right"} & {k for k in keys if isinstance(k, str)}
 
@@ -503,8 +464,66 @@ def test_a_one_sided_attack_sends_its_facing_then_its_key(
 
     hitting.decide()
 
-    keys = [k for k in hitting.cast.args[1](InputState()).keys if isinstance(k, str)]
+    keys = [k for k in hitting.compiler(InputState()).keys if isinstance(k, str)]
     assert keys.index("right") < keys.index("a")
+
+
+def _sent(sequence: Any) -> list[tuple[str, str]]:  # noqa: ANN401 - an Input Sequence
+    """Each key and its event, in order (a chord's keys one by one)."""
+    out: list[tuple[str, str]] = []
+    for key, event in zip(sequence.keys, sequence.events, strict=True):
+        keys = [key] if isinstance(key, str) else list(key)
+        events = [event] * len(keys) if isinstance(event, str) else list(event)
+        out += list(zip(keys, events, strict=True))
+    return out
+
+
+def test_the_facing_tap_presses_nothing_when_the_published_facing_matches(
+    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    #710: the facing the Held-Keys Ledger keeps (the one Main publishes) is
+    read at dispatch; already facing the mob's side, the cast is its key only.
+    """
+    monkeypatch.setattr(base_skill, "skill_keys", lambda ign: {"Power Strike": "a"})
+    monkeypatch.setitem(HeldKeysLedger._facing, 7, "right")  # pyright: ignore[reportPrivateUsage]
+    hitting = _Hitting(mocker, mobs=[mirrored(left_mob(340))])
+
+    hitting.decide()
+
+    assert hitting.direction() == "right"
+    sent = _sent(hitting.compiler(InputState()))
+    assert {key for key, _ in sent} == {"a"}
+
+
+def test_the_facing_tap_is_sent_when_the_published_facing_differs(
+    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(base_skill, "skill_keys", lambda ign: {"Power Strike": "a"})
+    monkeypatch.setitem(HeldKeysLedger._facing, 7, "left")  # pyright: ignore[reportPrivateUsage]
+    hitting = _Hitting(mocker, mobs=[mirrored(left_mob(340))])
+
+    hitting.decide()
+
+    sent = _sent(hitting.compiler(InputState()))
+    assert sent[:2] == [("right", "keydown"), ("right", "keyup")]
+    assert ("a", "keydown") in sent
+
+
+def test_already_facing_a_held_direction_key_goes_up_without_a_tap(
+    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A walk the cast cut, its key still down at dispatch: released, not tapped."""
+    monkeypatch.setattr(base_skill, "skill_keys", lambda ign: {"Power Strike": "a"})
+    monkeypatch.setitem(HeldKeysLedger._facing, 7, "right")  # pyright: ignore[reportPrivateUsage]
+    hitting = _Hitting(mocker, mobs=[mirrored(left_mob(340))])
+
+    hitting.decide()
+
+    held = InputState(held_keys=frozenset({"right"}), typematic_owner="right")
+    sent = _sent(hitting.compiler(held))
+    assert [e for k, e in sent if k == "right"] == ["keyup"]
+    assert sent.index(("right", "keyup")) < sent.index(("a", "keydown"))
 
 
 @pytest.mark.parametrize(
@@ -562,7 +581,7 @@ def test_partial_reach_fires_for_a_mob_in_a_swing_and_out_of_the_reach(
 
     hitting.decide()
 
-    assert not hitting.pipe.sent
+    assert not hitting.sent
     assert hitting.emitted(COMBAT_PARTIAL_REACH) == [
         {
             "attack": "Slash Blast",
@@ -613,34 +632,18 @@ def test_a_decision_that_casts_reports_no_partial_reach(mocker: MockerFixture) -
     assert not hitting.emitted(COMBAT_PARTIAL_REACH)
 
 
-def test_a_decision_that_casts_nothing_records_what_it_looked_at(
-    mocker: MockerFixture,
+@pytest.mark.parametrize(
+    "mobs", [[left_mob(100, 200), (0, 0, 10, 10)], []], ids=["out of reach", "none"]
+)
+def test_a_decision_that_casts_nothing_records_no_look(
+    mocker: MockerFixture, mobs: list[tuple[int, int, int, int]]
 ) -> None:
-    """`combat.looked` (#699): the frame's capture time, and every mob found."""
-    hitting = _Hitting(mocker, mobs=[left_mob(100, 200), (0, 0, 10, 10)])
+    """`combat.looked` is retired (#711): one per decision flooded the log."""
+    hitting = _Hitting(mocker, mobs=mobs)
 
     hitting.decide()
 
-    assert not hitting.pipe.sent
-    assert hitting.emitted(COMBAT_LOOKED) == [{"frame_at": FRAME_AT, "mobs": 2}]
-
-
-def test_a_decision_that_finds_no_mob_still_records_that_it_looked(
-    mocker: MockerFixture,
-) -> None:
-    hitting = _Hitting(mocker, mobs=[])
-
-    hitting.decide()
-
-    assert hitting.emitted(COMBAT_LOOKED) == [{"frame_at": FRAME_AT, "mobs": 0}]
-
-
-def test_a_decision_that_casts_records_no_look(mocker: MockerFixture) -> None:
-    hitting = _Hitting(mocker, mobs=[left_mob(340)])
-
-    hitting.decide()
-
-    assert hitting.cast_skill() == "Power Strike"
+    assert not hitting.sent
     assert not hitting.emitted(COMBAT_LOOKED)
 
 
@@ -662,7 +665,7 @@ def test_the_first_decisions_to_see_mobs_and_to_reach_them_are_named_by_the_cast
     hitting.decide("d2")
     hitting.decide("d3")
 
-    assert [i for i in hitting.ids if i[0] != COMBAT_LOOKED] == [
+    assert hitting.ids == [
         (COMBAT_IN_SIGHT, "d1"),
         (COMBAT_IN_REACH, "d2"),
         (COMBAT_MOBS_HIT, "d2"),

@@ -26,7 +26,7 @@ from maple.bots.skill_settings import (
     refuse_mob_count_threshold,
     refuse_training_skill,
 )
-from maple.decision_makers.mobs_hitting import MobsHitting
+from maple.decision_makers.pilot import Pilot
 from maple.decision_makers.providers import (
     CharacterProvider,
     ClientProvider,
@@ -166,7 +166,7 @@ class MapleBot(Bot, ABC):
     def _detects_mobs(self) -> bool:
         """Whether a Decision Maker of this bot detects mobs, and so needs a
         model for the map's."""
-        return MobsHitting in self._decision_makers()
+        return Pilot in self._decision_makers()
 
     def _map_mobs(self, map_id: int) -> tuple[MapMob, ...]:
         """

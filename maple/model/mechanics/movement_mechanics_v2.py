@@ -96,6 +96,20 @@ covers what the read's age and the slide carried it past.
 the start's own uncertainty (half a canvas px on a coarse read) is planned as
 no move (`compute_path`'s `resolution`).
 
+**A climb tops out** (#722). A climb up that ends on the Platform at the
+rope's or ladder's top (`tops_out`) holds `up` for `climb_top_margin` virtual
+px past the top, at the climb speed (`CLIMB_TOP_MARGIN`). The calibrated climb
+speed is the steady one; the climb's start is slower, so a climb held for its
+length at it stops short. Live (R2, `logs/2026-12-04_12-47-13`), climbs of 31
+to 78 px ended 2 to 4 px under the top, on the ladder's tip, where a walk moves
+nothing: one stood there holding `right` for 3.5 s until `ladder_reset`. And a
+climb of the 2 to 3 px left held `up` for 6 to 18 ms, and moved nothing. Past
+the top `up` does nothing on the Platform (a portal within reach of the top
+aside: a typematic repeat of `up` would enter it), so the margin costs only its
+time.
+A climb that stays on the rope (to a jump off it) and a climb down get none: a
+rope that goes on below a Platform would carry the character past it.
+
 **Onto a rope from above.** A walk whose next move climbs down onto a rope
 holds `down` from its first Step, and its direction stays down through the
 climb: the down key grabs the rope as soon as the character is within reach
@@ -202,6 +216,14 @@ class MovementTypes(IntEnum):
 #: minimap px (every MSCW minimap, `mag` 4) that is 80.
 _MAX_TRAVEL_LENGTH = 80.0
 
+#: Virtual px a climb up that tops out (`_MovementComponent.tops_out`) holds
+#: `up` past the top for, at the climb speed (#722): the shortfall of a climb
+#: timed at the steady climb speed. R2's climbs stopped up to 4 px under the top
+#: (most by 2 to 3); 6 px covers that with a read's noise to spare, about 50 ms
+#: at the calibrated climb speed. The default only: `compile_movements` takes
+#: its own, so a Trial batch can sweep it.
+CLIMB_TOP_MARGIN = 6.0
+
 #: Platforms this narrow (virtual px, right end minus left end) get a
 #: direction-stop after a jump or teleport lands on them. Was 5 minimap px;
 #: at 16 virtual px each that is 80. The default only: `MovementHandler` carries
@@ -290,6 +312,8 @@ class _MovementComponent(NamedTuple):
         hand.
     :ivar end: Where it ends, likewise.
     :ivar leaves_rope: This jump takes off from a rope or a ladder (#561).
+    :ivar tops_out: This climb up ends on the Platform at its rope's top: it
+        holds `up` past the top by `climb_top_margin` (#722).
     """
 
     movement_type: MovementTypes
@@ -302,6 +326,7 @@ class _MovementComponent(NamedTuple):
     start: Point | None = None
     end: Point | None = None
     leaves_rope: bool = False
+    tops_out: bool = False
 
 
 def _flight(move: _MovementComponent) -> float:
@@ -335,6 +360,7 @@ def compile_movements(
     read_at: float | None = None,
     clock: Callable[[], float] = time.monotonic,
     correlation_id: str | None = None,
+    climb_top_margin: float = CLIMB_TOP_MARGIN,
 ) -> KeyboardInputWrapper | None:
     """
     Compiles a Movement Plan into an Input Sequence.
@@ -372,6 +398,8 @@ def compile_movements(
     :param correlation_id: The `_decide()` call's Correlation ID, baked into the
         partial (ADR 0001) and stamped on the Input Sequence, whose key records
         carry it (#538). It changes no Step.
+    :param climb_top_margin: Virtual px a climb that tops out holds `up` past
+        the top for, at the climb speed (#722).
     :return: The Input Sequence, or None when the plan compiles to nothing.
     :raises ValueError: A jump carries no `duration`, a drop grabs a rope, or a
         teleport is planned with no teleport skill.
@@ -495,12 +523,15 @@ def compile_movements(
                         secondary = "left"
                     elif upcoming_move.movement_type is MovementTypes.WALK_RIGHT:
                         secondary = "right"
-                # TODO - See if duration needs to be extended
+                duration = _seconds(move, climb)
+                if move.tops_out:
+                    # Past the top, so the character steps off the tip (#722).
+                    duration += climb_top_margin / climb
                 structure = movements_v2.move(
                     handle,
                     direction,
                     secondary,
-                    duration=_seconds(move, climb),
+                    duration=duration,
                     structure=structure,
                     initial_state=initial_state,
                 )
@@ -1435,7 +1466,9 @@ class MovementHandler:
             case MoveKind.FALL:
                 return self._travel(MovementTypes[f"WALK_{side}"], dx, move)
             case MoveKind.CLIMB:
-                return self._travel(MovementTypes[f"CLIMB_{side}"], dy, move)
+                return self._travel(MovementTypes[f"CLIMB_{side}"], dy, move)._replace(
+                    tops_out=move.tops_out
+                )
             case MoveKind.JUMP:
                 name = "JUMP" if move.direction is MoveDirection.UP else f"JUMP_{side}"
                 return self._gesture(
@@ -1569,7 +1602,9 @@ def _merge(components: list[_MovementComponent]) -> list[_MovementComponent]:
             and component.duration is None
         ):
             merged[-1] = last._replace(
-                length=last.length + component.length, end=component.end
+                length=last.length + component.length,
+                end=component.end,
+                tops_out=component.tops_out,
             )
         else:
             merged.append(component)
@@ -1599,6 +1634,8 @@ def _cut(components: list[_MovementComponent]) -> list[_MovementComponent]:
                     length=component.length / pieces,
                     start=_between(component.start, component.end, k / pieces),
                     end=_between(component.start, component.end, (k + 1) / pieces),
+                    # Only the piece that reaches the top steps off it.
+                    tops_out=component.tops_out and k == pieces - 1,
                 )
             )
     return cut

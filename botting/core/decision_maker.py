@@ -3,6 +3,7 @@ import contextlib
 import logging
 import multiprocessing.connection
 import multiprocessing.managers
+import statistics
 import threading
 import time
 import uuid
@@ -16,7 +17,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import AbstractAsyncContextManager
-from typing import Any, ClassVar, NamedTuple
+from typing import Any, ClassVar, Final, NamedTuple
 
 from botting.logging_config import producer_logger_name
 from botting.telemetry import emit_event
@@ -25,10 +26,12 @@ from botting.telemetry_events import (
     DATA_RELEASED,
     DECISION_CRASHED,
     DECISION_CYCLE,
+    DECISION_CYCLES,
     DECISION_PAUSED,
     DECISION_RESUMED,
     DecisionCrashedPayload,
     DecisionCyclePayload,
+    DecisionCyclesPayload,
 )
 
 from .action_data import ActionRequest, ActionWithValidation
@@ -46,6 +49,10 @@ logger = logging.getLogger(__name__)
 #: scheduled to cancel anything, so it outranks every blocker a game layer sets
 #: short of a kill switch; it blocks nothing itself.
 CANCEL_ACTIONS_PRIORITY = 98
+#: A decision longer than this, in ms, is recorded on its own (`decision.cycle`).
+SLOW_CYCLE_MS: Final = 50.0
+#: Seconds of decisions one `decision.cycles` sums up, at least.
+CYCLES_WINDOW: Final = 1.0
 
 
 def action_name(cls: type, ign: str) -> str:
@@ -164,6 +171,9 @@ class DecisionMaker(ABC):
         #: The decisions in flight, by Correlation ID: whether each has sent an
         #: Action yet. Kept by the decision loop for `decision.cycle`.
         self._cycles: dict[str, bool] = {}
+        #: The decisions ended since the last `decision.cycles`; None before
+        #: the first.
+        self._cycle_window: _CycleWindow | None = None
 
         # Logger name this DecisionMaker's Telemetry Records are attributed to,
         # following whichever convention its own module follows. Getting this
@@ -419,7 +429,7 @@ class DecisionMaker(ABC):
         Hold a Pause on each of `classes`, in this Bot, for as long as the block
         runs::
 
-            async with self.pause(MobsHitting, reason="no mobs for 60s"):
+            async with self.pause(Pilot, reason="no mobs for 60s"):
                 ...
 
         A paused DecisionMaker has its loops cancelled and keeps its state; it
@@ -428,7 +438,7 @@ class DecisionMaker(ABC):
         this DecisionMaker was itself paused and its decision cancelled.
 
         A class this Bot does not run is skipped. A Pause covers its exact class:
-        pausing `MobsHitting` leaves a `MobsHitting` subclass running.
+        pausing `Pilot` leaves a `Pilot` subclass running.
         :param reason: Why, for the `decision.paused` record and the logs.
         :param cancel_actions: Also cancel the Actions the paused DecisionMakers
             already sent to Main Process. Off by default: without it nothing is
@@ -476,6 +486,18 @@ class DecisionMaker(ABC):
             for pause in held:
                 if supervisor.release(pause):
                     self.emit(DECISION_RESUMED, pause.payload())
+
+    def user_resumes(self) -> int:
+        """How many times the user has sent Discord `RESUME` to this Bot."""
+        return self._supervision().resumes
+
+    async def until_user_resumes(self, after: int) -> None:
+        """
+        Return once the user has sent Discord `RESUME` more than `after` times
+        (`user_resumes`). For a DecisionMaker that holds the character idle (a
+        Claim) until a human says so, instead of pausing what would stop it.
+        """
+        await self._supervision().until_resumed(after)
 
     def pause_for_user(self, *classes: type[DecisionMaker], reason: str) -> None:
         """
@@ -545,8 +567,9 @@ class DecisionMaker(ABC):
         machinery rather than reimplementing it - each loop mints its own
         Correlation IDs and reports under its own name.
 
-        Each decision that returns or raises is recorded as `decision.cycle`
-        (#699); a cancelled one is not.
+        Each decision that returns or raises is counted in `decision.cycles`,
+        and one over `SLOW_CYCLE_MS` is recorded as `decision.cycle` too (#699,
+        #711); a cancelled one is neither.
         :param name: The task name this loop logs under.
         :param decide: One decision.
         """
@@ -573,9 +596,9 @@ class DecisionMaker(ABC):
     def _timed_decision(self) -> Iterator[float]:
         """
         One decision: mints its Correlation ID, yields when it started
-        (`time.monotonic()`), and emits `decision.cycle` once the block returns
-        or raises. A cancelled decision emits nothing: it did not end, it was
-        stopped.
+        (`time.monotonic()`), and counts it once the block returns or raises
+        (`_decision_ended`). A cancelled decision counts nothing: it did not
+        end, it was stopped.
         """
         correlation_id = str(uuid.uuid4())
         self.correlation_id = correlation_id
@@ -592,13 +615,35 @@ class DecisionMaker(ABC):
         self._decision_ended(correlation_id, started)
 
     def _decision_ended(self, correlation_id: str, started: float) -> None:
-        payload: DecisionCyclePayload = {
-            "decision_maker": type(self).__name__,
-            "started": started,
-            "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
-            "sent": self._cycles.pop(correlation_id, False),
-        }
-        self.emit(DECISION_CYCLE, payload, correlation_id=correlation_id)
+        """
+        Count a decision in the window, record it on its own when it was slow
+        (`decision.cycle`), and emit the window once it spans `CYCLES_WINDOW`
+        (`decision.cycles`, with no Correlation ID).
+        """
+        ended = time.monotonic()
+        elapsed_ms = round((ended - started) * 1000, 2)
+        sent = self._cycles.pop(correlation_id, False)
+        if elapsed_ms > SLOW_CYCLE_MS:
+            payload: DecisionCyclePayload = {
+                "decision_maker": type(self).__name__,
+                "started": started,
+                "elapsed_ms": elapsed_ms,
+                "sent": sent,
+            }
+            self.emit(DECISION_CYCLE, payload, correlation_id=correlation_id)
+        window = self._cycle_window
+        if window is None:
+            window = self._cycle_window = _CycleWindow(started)
+        window.elapsed_ms.append(elapsed_ms)
+        window.sent += sent
+        if ended - window.since >= CYCLES_WINDOW:
+            emit_event(
+                None,
+                DECISION_CYCLES,
+                window.payload(type(self).__name__),
+                logger_name=self._logger_name,
+            )
+            self._cycle_window = _CycleWindow(ended)
 
     def _report_crash(self, name: str, error: Exception) -> None:
         """
@@ -617,3 +662,22 @@ class DecisionMaker(ABC):
             self.emit(DECISION_CRASHED, payload)
         except Exception:
             logger.exception("%s could not report its crash.", self)
+
+
+class _CycleWindow:
+    """The decisions of one `decision.cycles` window."""
+
+    def __init__(self, since: float) -> None:
+        #: When the window began (`time.monotonic()`).
+        self.since = since
+        self.elapsed_ms: list[float] = []
+        self.sent = 0
+
+    def payload(self, decision_maker: str) -> DecisionCyclesPayload:
+        return {
+            "decision_maker": decision_maker,
+            "cycles": len(self.elapsed_ms),
+            "sent": self.sent,
+            "median_ms": round(statistics.median(self.elapsed_ms), 2),
+            "max_ms": max(self.elapsed_ms),
+        }

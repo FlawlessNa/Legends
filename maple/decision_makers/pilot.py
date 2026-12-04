@@ -1,20 +1,31 @@
 """
-The Pilot: the one DecisionMaker that moves the character (#709, spec #705 §
-"3 · Decision" and "4 · Action"). It replaces Rotation.
+The Pilot: the one DecisionMaker that moves the character and hits mobs (#709,
+#710, spec #705 § "3 · Decision" and "4 · Action"). It replaced Rotation and
+the DecisionMaker that hit mobs: its hitting is `hitting.Hitting`.
 
 **Once per Observation.** It waits for `OBSERVATION_READY` (`pace`) and decides
 on that Observation, in this order:
 
-1. **The client is held** by an Action of a higher priority than its own (the
+1. **An atomic move or a cast is in flight** (a jump, a drop, a climb, a
+   teleport, a portal; or its own cast): it waits for its callback, which
+   leaves its Turn Gate from Main Process, and then plans once, for
+   `move_ended` or `cast_ended`. A climb up onto a Platform finishes first
+   (#722): when an Observation after it still shows the character on the rope
+   or ladder, it climbs the rest once more before it walks, stands or plans,
+   since a walk on the ladder's tip moves nothing (no cast is sent on a rope).
+2. **The client is held** by an Action of a higher priority than its moves (the
    client state Main publishes, `read_client_state`): it sends nothing and plans
    nothing. Once the client is released, it plans once, for `resumed`.
-2. **An atomic move is in flight** (a jump, a drop, a climb, a teleport, a
-   portal): it waits for the move's callback, which leaves its Turn Gate from
-   Main Process, and then plans once, for `move_ended`.
-3. **At the target's spot** (within `ARRIVAL` of its x, on its Platform): it
+3. **An attack is ready** on this Observation, and the character is neither on
+   a rope nor in the air (`Hitting.look`): it sends the cast at once, through
+   its Turn Gate, preempting its own hold (D2). An attack never cuts an atomic
+   move: the move is in flight, and step 1 waits for it. It looks at every
+   Observation before step 1, so the reaction is measured from the first one
+   that offers an attack, even when steps 1 or 2 make the cast wait (#711).
+4. **At the target's spot** (within `ARRIVAL` of its x, on its Platform): it
    asks for no direction key. There is no facing tap while it stands: the last
    walk to the spot ends facing the Target's mobs instead (`_arrival_keys`).
-4. **Otherwise it moves**, along the Path it planned last:
+5. **Otherwise it moves**, along the Path it planned last:
    - a walk is its direction held (`hold_keys`, its lease 3 times the p90 of
      the last 20 Observation gaps, from 300 ms to 1.5 s);
    - an atomic move at its take-off is an Input Sequence
@@ -30,16 +41,26 @@ thread, while the keys held stay held. The Path it planned is what `PATH` and
 
 **It replans only for a reason** (`Reason`): `target`, the Target changed;
 `off_path`, the character is more than `OFF_PATH` from the move it is on, or on
-another Platform; `move_ended`, `resumed` and `recovery`, a rung of Movement
-recovery. Each plan is `pilot.replanned`, and each change of the keys it asks
+another Platform; `move_ended`, `cast_ended`, `resumed` and `recovery`, a rung
+of Movement recovery. Each plan is `pilot.replanned`, and each change of the keys it asks
 for is `pilot.keys`. While the character is in the air (a fall, a knockback),
 nothing is judged: the keys it holds stay held.
 
 **Its Actions.** The hold is `Pilot(<ign>) hold`, superseded by each newer
 request (`supersedes_itself`); the atomic moves are `Pilot(<ign>)`, through its
 Turn Gate, and each cancels the hold first, which releases its keys (D2). Both
-are at `priorities.ROTATION`. Whatever cancels the Pilot's Actions names both
+are at `priorities.ROTATION`. The casts are `Pilot(<ign>) cast`, at
+`priorities.HITTING`, through the same Turn Gate, and each cancels the hold
+first too. Whatever cancels the Pilot's Actions names all three
 (`action_names`, `side_actions`).
+
+**What its planning worker touches** (`_think`, in a thread): the targeting
+policy (`DestinationProvider.target()`, which refreshes `DESTINATION`, emits
+`destination.target` and reads `AREA_PRESENCE` and the graph's travel times)
+and `PathingProvider.plan`. One `_think` runs at a time (`_thinking`), even
+when a Pause cancelled the decision that started one and a resume starts the
+next. Hitting is never in the worker: it reads the Observation and the keys on
+the loop.
 
 **Movement recovery** is `MovementRecovery`'s, fed once per Observation:
 "delivered" is the hold's reports and the atomic moves' Steps, and only a replan
@@ -55,6 +76,7 @@ import logging
 import math
 import multiprocessing.connection
 import multiprocessing.managers
+import threading
 import time
 from collections import deque
 from collections.abc import Callable
@@ -68,7 +90,9 @@ from maple.actions import priorities
 from maple.model.navigation import Direction, Move, MoveKind, Path, Point
 from maple.model.world import Platform, WorldMap
 from maple.movement_recovery import Rung
+from maple.screen.chat import CHAT
 from maple.screen.minimap import MINIMAP
+from maple.screen.name_tag import NAME_TAGS
 from maple.screen.position import marker_of_feet
 from maple.telemetry_events import (
     MOVEMENT_PLAN_STARTED,
@@ -79,12 +103,18 @@ from maple.telemetry_events import (
     plan_started_payload,
 )
 
+from .hitting import Hitting, Offer
 from .perception import Observation
 from .providers import (
+    ATTACKS,
+    CHAT_READER,
     DESTINATION,
+    FACING,
     HANDLE,
+    MOBS,
     MOVEMENTS,
     OBSERVATION_READY,
+    ON_SCREEN_POSITION,
     POSITION,
     WORLD_MAP,
     DestinationProvider,
@@ -104,7 +134,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(f"{PARENT_LOG}.{__name__}")
 
 #: Why the Pilot plans again. Nothing else makes it plan.
-type Reason = Literal["target", "off_path", "move_ended", "resumed", "recovery"]
+type Reason = Literal[
+    "target", "off_path", "move_ended", "cast_ended", "resumed", "recovery"
+]
+#: What the Pilot sent through its Turn Gate and waits on.
+type Flight = Literal["move", "cast"]
 
 #: Virtual px, in x, within which the character is at the Target's spot: the
 #: targeting policy's own arrival (`hunting_area`).
@@ -127,13 +161,23 @@ _WALK_KEYS: Final = {Direction.LEFT: "left", Direction.RIGHT: "right"}
 class Pilot(DecisionMaker):
     """
     Moves the character to the Target the profile's targeting policy decides,
-    once per Observation: walks as held keys, atomic moves as Input Sequences.
-    The module docstring has the order a decision takes.
+    and hits the mobs in reach, once per Observation: walks as held keys,
+    atomic moves as Input Sequences, casts at once. The module docstring has
+    the order a decision takes.
     """
 
-    screen_readers = (MINIMAP,)
+    #: The chat and the name tags place a reach on screen (`Hitting`).
+    screen_readers = (MINIMAP, CHAT, NAME_TAGS)
+    #: `MOBS` is read by perception, which detects them; it stays declared so
+    #: the Bot builds the map's mobs (`MapleBot`). The attacks come first: a
+    #: weapon-based one reads the weapon before perception starts.
     reads = (
         HANDLE,
+        ATTACKS,
+        FACING,
+        ON_SCREEN_POSITION,
+        MOBS,
+        CHAT_READER,
         WORLD_MAP,
         POSITION,
         DESTINATION,
@@ -143,10 +187,10 @@ class Pilot(DecisionMaker):
     awaits = (OBSERVATION_READY,)
     #: What an Escalate stops until a human resumes, itself included.
     pauses = ESCALATION_TARGETS
-    #: An atomic move preempts its hold, and a recovery rung both.
+    #: An atomic move and a cast preempt its hold, and a recovery rung all.
     cancels = ("maple.decision_makers.pilot.Pilot",)
-    #: Its hold: `Pilot(<ign>) hold`.
-    side_actions = ("hold",)
+    #: Its hold, `Pilot(<ign>) hold`, and its casts, `Pilot(<ign>) cast`.
+    side_actions = ("hold", "cast")
 
     def __init__(
         self,
@@ -165,7 +209,10 @@ class Pilot(DecisionMaker):
         super().__init__(metadata, data, pipe)
         self._clock = clock
         self._recovery = MovementRecovery(self, physics=lambda: self._pathing.physics())
-        #: Its turn on the client, for atomic moves. Made by `setup()`.
+        self._hitting = Hitting(self, clock=lambda: self._clock())
+        #: Held by `_think`: one planning worker at a time.
+        self._thinking = threading.Lock()
+        #: Its turn on the client, for atomic moves and casts. Made by `setup()`.
         self.gate: TurnGate
         #: The Bot's pathing and destination. Set by `setup()`.
         self._pathing: PathingProvider
@@ -185,14 +232,22 @@ class Pilot(DecisionMaker):
         #: The keys it last asked to be down; None when it doesn't know what is
         #: held (at a start, and after an atomic move).
         self._desired: frozenset[str] | None = None
-        #: An atomic move was sent and its callback has not come.
-        self._in_flight = False
+        #: What it sent through its gate and whose callback has not come, if any.
+        self._in_flight: Flight | None = None
+        #: The climb onto a Platform last sent, until a decision judged whether
+        #: it topped out (#722).
+        self._climb: Move | None = None
         #: The client was held on the last decision.
         self._held = False
         #: The reason the next plan is for, from an event; None for none yet.
         self._pending: Reason | None = None
 
     def setup(self) -> None:
+        """
+        :raises StartupRefused: the profile lists attacks, and the Bot has no
+            chat reader (`Hitting.setup`).
+        """
+        self._hitting.setup()
         self.gate = TurnGate(self._proxies.instance(repr(self), "Lock"))
         self._pathing = pathing(self.data)
         providers = self.data.providers
@@ -233,17 +288,25 @@ class Pilot(DecisionMaker):
         if reading.value is not None:
             decision.here = (float(reading.value.x), float(reading.value.y))
             decision.platform = self._world_map().platform_at(decision.here)
+        # Every Observation is looked at, before anything can make the decision
+        # wait, so a run of reach starts on the first one that shows it (#711).
+        free = not (observation.on_rope or observation.airborne)
+        decision.offer = self._hitting.look(observation, free=free)
 
+        if self._in_flight is not None:
+            if not self._flight_ended():
+                self._recover(decision)
+                return
+            ended: Reason = "cast_ended" if self._in_flight == "cast" else "move_ended"
+            self._in_flight = None
+            self._desired = None
+            self._pending = self._pending or ended
         if self._client_held(decision.state):
             self._recover(decision)
             return
-        if self._in_flight:
-            if not self._move_ended():
-                self._recover(decision)
-                return
-            self._in_flight = False
-            self._desired = None
-            self._pending = self._pending or "move_ended"
+        if self._hit(decision):
+            self._recover(decision)
+            return
         here = decision.here
         if here is None:
             # Unsure: moving a character the bot can't place would be a guess.
@@ -253,6 +316,12 @@ class Pilot(DecisionMaker):
             # A fall, a knockback: judged once it lands.
             if self._desired:
                 self.send(self._hold_request(self._desired))
+            self._recover(decision)
+            return
+
+        finish = self._unfinished_climb(decision)
+        if finish is not None:
+            self._send_atomic(Path((finish,)), decision, finish=True)
             self._recover(decision)
             return
 
@@ -286,7 +355,12 @@ class Pilot(DecisionMaker):
         """
         In the worker thread: the Target on this Observation, whether the
         character is at its spot, and, when a reason calls for one, the plan.
+        One at a time: a worker a cancelled decision left running is waited on.
         """
+        with self._thinking:
+            return self._think_alone(decision, fits)
+
+    def _think_alone(self, decision: _Decision, fits: bool) -> _Thought:
         target = self._destination.target()
         assert decision.here is not None
         if self._at_spot(target, decision.here, decision.platform):
@@ -351,7 +425,42 @@ class Pilot(DecisionMaker):
             else:
                 self._ask(frozenset({_WALK_KEYS[_direction(move)]}), decision)
             return
-        self._send_atomic(Path((move,)), decision)
+        self._send_atomic(Path(route.atomic(move)), decision)
+
+    # --- hitting ------------------------------------------------------------------
+
+    def _hit(self, decision: _Decision) -> bool:
+        """
+        Cast the attack this Observation offers, if any, through the gate:
+        it preempts the hold (D2). Whether it sent one.
+        """
+        observation, offer = decision.observation, decision.offer
+        if offer is None or not self.gate.try_enter():
+            return False
+        procedure, args = self._hitting.hit(
+            offer, observation.frame.origin, self.read(HANDLE)
+        )
+        self.send(
+            ActionRequest(
+                f"{self} cast",
+                procedure,
+                ign=self.data.ign,
+                priority=priorities.HITTING,
+                # A cast blocked now is stale by the time it would be retried.
+                requeue_if_not_scheduled=False,
+                block_lower_priority=True,
+                # The hold's keys go up first (D2); never an atomic move, which
+                # is never in flight here.
+                cancel_tasks=[f"{self} hold"],
+                callbacks=[self.gate.releaser],
+                args=args,
+            )
+        )
+        self._in_flight = "cast"
+        self._desired = None
+        # Off the rope (a cast is never sent on one): the climb topped out.
+        self._climb = None
+        return True
 
     # --- the keys -----------------------------------------------------------------
 
@@ -420,8 +529,15 @@ class Pilot(DecisionMaker):
 
     # --- atomic moves -------------------------------------------------------------
 
-    def _send_atomic(self, path: Path, decision: _Decision) -> None:
-        """Send `path`, ending with an atomic move, as one Input Sequence."""
+    def _send_atomic(
+        self, path: Path, decision: _Decision, *, finish: bool = False
+    ) -> None:
+        """
+        Send `path`, ending with an atomic move, as one Input Sequence.
+
+        :param finish: It finishes a climb (`_unfinished_climb`), whose own end
+            is not judged again: one finish per climb.
+        """
         if not self.gate.try_enter():
             return
         movements = self._pathing.movements_of(path)
@@ -447,11 +563,36 @@ class Pilot(DecisionMaker):
                 args=(self.read(HANDLE), compiler),
             )
         )
-        self._in_flight = True
+        self._in_flight = "move"
         self._desired = None
+        last = path.moves[-1] if path.moves else None
+        tops_out = last is not None and last.tops_out and not finish
+        self._climb = last if tops_out else None
 
-    def _move_ended(self) -> bool:
-        """Whether the atomic move in flight ended: its callback left the gate."""
+    def _unfinished_climb(self, decision: _Decision) -> Move | None:
+        """
+        The rest of the climb up last sent, once, when the Observation after it
+        still shows the character on its rope or ladder: a walk on the
+        ladder's tip moves nothing (#722).
+
+        No height tells the tip from the Platform: live (R2), reads on the tip
+        were 1.9 to 3.4 px under the top, and reads on the Platform beside it
+        down to 2.1. So a character that did top out, and stands within
+        `rope_at`'s reach of the rope, climbs once more for nothing: `up` for
+        `CLIMB_TOP_MARGIN`, about 50 ms, which does nothing on the Platform.
+        """
+        climb, self._climb = self._climb, None
+        here = decision.here
+        if climb is None or here is None or not decision.observation.on_rope:
+            return None
+        top = climb.end
+        if abs(here[0] - top[0]) > OFF_PATH or here[1] < top[1]:
+            # On another rope, or above this one's top.
+            return None
+        return replace(climb, start=(top[0], here[1]))
+
+    def _flight_ended(self) -> bool:
+        """Whether what is in flight ended: its callback left the gate."""
         if not self.gate.try_enter():
             return False
         self.gate.leave_now()
@@ -470,8 +611,9 @@ class Pilot(DecisionMaker):
 
     def _client_held(self, state: ClientState) -> bool:
         """
-        Whether an Action of a higher priority than its own holds the client.
-        The first decision after one did plans, for `resumed`.
+        Whether an Action of a higher priority than its moves holds the client.
+        The first decision after one did plans, for `resumed`. Its own cast
+        holds it too, but is waited on before this (`_in_flight`).
         """
         held = state.priority is not None and state.priority > priorities.ROTATION
         if held and not self._held:
@@ -556,6 +698,8 @@ class _Decision:
     reading: Reading[VirtualPosition]
     #: The client state Main published, read once per decision.
     state: ClientState
+    #: The attack the Observation offers (`Hitting.look`); None for none.
+    offer: Offer | None = None
     here: Point | None = None
     platform: Platform | None = None
     target: Target | None = None
@@ -627,6 +771,18 @@ class Route:
                 return move
             return None
         return None
+
+    def atomic(self, move: Move) -> tuple[Move, ...]:
+        """
+        The moves sent for atomic `move`: a climb up with the step off the
+        rope's top onto the Platform that follows it (`Move.tops_out`), which
+        `move` alone stops short of.
+        """
+        moves = () if self.path is None else self.path.moves
+        following = moves[self.index + 1] if self.index + 1 < len(moves) else None
+        if following is not None and move.kind is MoveKind.CLIMB and following.tops_out:
+            return (move, following)
+        return (move,)
 
     def next_atomic(self) -> Move | None:
         """The atomic move right after the move the character is on, if any."""

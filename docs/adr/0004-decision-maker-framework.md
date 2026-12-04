@@ -40,7 +40,7 @@ It runs in the Engine's event loop: no thread, no Manager Condition and no `asyn
 
 ### Pauses are scoped, stacking holds
 
-A DecisionMaker pauses others by holding a Pause for as long as it needs: `async with self.pause(MobsHitting, reason=...)`.
+A DecisionMaker pauses others by holding a Pause for as long as it needs: `async with self.pause(MobsHitting, reason=...)` (MobsHitting is folded into the Pilot since #710).
 
 - **Declared.** A DecisionMaker lists the classes it may pause in `pauses = (...)`.
   Where naming a class would create an import cycle, the entry is its dotted path, which assembly resolves; an entry that resolves to nothing refuses the start with `StartupRefused`.
@@ -54,7 +54,7 @@ A DecisionMaker pauses others by holding a Pause for as long as it needs: `async
   A holder that is itself paused has its decision cancelled, so its block exits and its Pauses are released.
 - **Not on itself.** A scoped Pause on the holder's own class is refused: it would cancel the block that holds it.
 - **In-flight Actions.** By default a Pause sends nothing to Main Process and leaves an Action already sent alone, as the old disable did.
-  `cancel_actions=True` also sends one request whose `cancel_tasks` names the paused classes' Actions through `action_name`.
+  `cancel_actions=True` also sends one request whose `cancel_tasks` names the paused classes' Actions through `action_names` (amended, #709): `action_name`, plus one identifier per entry of the class's `side_actions`, such as the Pilot's `hold` and `cast`.
 - **The user.** Discord `PAUSE` is a Pause held by `"user"` on every DecisionMaker, plus the same movement-key release request it always sent.
   `RESUME` releases every user-held Pause, and every shim Pause.
   A DecisionMaker that needs a human takes a user-held Pause on the classes it names with `self.pause_for_user(*classes, reason=...)`; only `RESUME` releases it, and it may name its own class.
@@ -80,8 +80,10 @@ A DecisionMaker lists the classes whose Actions it cancels in `cancels = (...)`.
 A one-at-a-time gate replaces the hand-rolled per-DecisionMaker lock in Rotation and MobsHitting, keeping each one's exact use, with the Manager lock underneath because the release runs in Main Process.
 
 - **`cancels` is resolved at assembly, like `pauses`** (#439): an entry is a class or its dotted path, and one that resolves to nothing refuses the start.
-  It is a declaration, not a check on each request: `cancel_tasks` is filled with `action_name`, and nothing compares the two at run time.
-  The Discord parser, which holds no DecisionMaker, names the same classes with `action_name` too.
+  It is a declaration, not a check on each request: `cancel_tasks` is filled with `action_names` (amended, #709), and nothing compares the two at run time.
+  The Discord parser, which holds no DecisionMaker, names the same classes with `action_names` too.
+- **An Action with an identifier of its own is a side action** (#709): a class lists them in `side_actions`, each named `"<action_name> <entry>"`, and `action_names(cls, ign)` returns `action_name` and every side action, so whatever cancels a class's Actions misses none.
+  A running Action that its own newer request supersedes needs one (the Pilot's `hold`), since it cannot share the plain name; the Pilot's casts are one too (`cast`, #710).
 - **The gate is `TurnGate`, in `botting/core/turn_gate.py`** (#439), the Turn Gate of `CONTEXT.md`: the spec's `try_enter()`, `await enter()` and `releaser`, plus `await leave()`, for a decision that sends nothing (MobsHitting released from the Engine, through a thread, as before), and `reset()`, for `on_start()`.
   `releaser` is the Manager lock's own `release`, so what travels to Main Process in an Action's callbacks is what travelled before.
   A DecisionMaker makes its gate in `setup()`, since asking Main Process for the lock is I/O.
@@ -175,6 +177,29 @@ This amendment starts with epic #705 (movement and combat); its later tickets ex
   The GPU and the capture stay in use while paused; stopping the task on a Pause is left to a later ticket, if that cost matters.
 - **`TrialRunner` samples the next Observation's position** (`OBSERVATION_READY`) instead of reading `POSITION_FUSION` with a reader of its own.
 
+### Moving and hitting are one DecisionMaker driven by Observations (amendment, #709, #710)
+
+Part of the same amendment as the section above, for moving and hitting only; the slow DecisionMakers keep their shape.
+
+- **One DecisionMaker, the `Pilot`, moves the character and hits mobs** (`maple/decision_makers/pilot.py`), replacing Rotation (#709) and MobsHitting (#710).
+  It decides once per Observation: an Atomic move or a cast in flight is waited on, a client another Action holds gets nothing, an Attack the Observation offers is cast at once (off a rope, on the ground), and otherwise it walks (Desired Keys, `Pilot(<ign>) hold`) or sends an Atomic move (`Pilot(<ign>)`).
+  Before, two DecisionMakers each looked at the screen on their own turn and met only in Main Process's priorities and cancellations: a cast waited for whatever ran on the loop, and the rotation kept sending moves a cast blocked.
+  Its hitting is a part of it (`hitting.Hitting`), as Movement recovery is: no DecisionMaker of its own, no Turn Gate of its own.
+- **A DecisionMaker can be paced by a Signal** (`DecisionMaker.pace()`, #709): what each of its loops awaits before each decision, outside the decision's time (`decision.cycle`).
+  Nothing by default, the throttle being the period; the Pilot awaits `OBSERVATION_READY`, so it decides once per Observation.
+  The Supervisor runs it inside the loop it owns, so a Pause cancels a wait as it cancels a decision.
+- **Its atomic moves and its casts share one Turn Gate**, so an Attack never cuts a jump, drop, climb, teleport or portal, and a cast is the Pilot's own: it preempts the Pilot's hold (D2), at `priorities.HITTING`.
+  A cast holds the client at a priority above the Pilot's moves, so the Pilot waits on what it has in flight before it looks at who holds the client: the end of its own cast is `cast_ended`, never `resumed`.
+- **Planning runs in a worker thread, one at a time** (`asyncio.to_thread`, behind a lock).
+  The worker touches the targeting policy (`DestinationProvider.target()`, which refreshes `DESTINATION` and reads `AREA_PRESENCE` and the graph's travel times) and `PathingProvider.plan`; nothing of hitting.
+  A decision a Pause cancels leaves its worker running, and the lock makes the next decision's worker wait for it.
+  The loop may still read those keys meanwhile (`AreaWatch`, a Claim on `DESTINATION`): `BotData` is not made thread-safe here.
+- **Whatever idles the character claims `DESTINATION`, and never pauses the Pilot** (#705's R5, #710), so the character still hits what comes into its reach.
+  `CheckMobsStillSpawn`'s failsafe keeps only its Claim (`wander`), and `AreaWatch`'s stand-by, which paused the Pilot, holds a Claim at the character's spot instead, from a decision loop of its own, until the user's `RESUME`.
+  So that a Claim can last until `RESUME`, the Supervisor counts the user's `RESUME`s, and a DecisionMaker awaits the next one (`user_resumes()`, `until_user_resumes(after)`), pausing nothing.
+  The Claim stays scoped: a Pause on `AreaWatch` releases it, and its loop takes it again where the character is, unless `RESUME` came meanwhile.
+  What stops the bot for a human still pauses the Pilot, its hitting with it: Movement recovery's Escalate, `CheckStillInMap` off the map, a GM's line, the failsafe that timed out.
+
 ### Claims steer shared data
 
 - **Claims are exclusive and refuse at once.**
@@ -241,6 +266,7 @@ This amendment starts with epic #705 (movement and combat); its later tickets ex
 - **`StateSnapshot` observes** (#443): `observes = (POSITION, DESTINATION, ON_SCREEN_POSITION, WORLD_MAP)` and `peek`, so it causes no Provider to be built, and records null for a key whose Provider the Bot does not build, as it did for an attribute nobody had made.
 - **A takeover that gives up stops for the user before it lets go.**
   `CheckMobsStillSpawn`, when mobs never come back, takes a user-held Pause on the classes the legacy disable left stopped, mob hitting included, before its own Pause on mob hitting and its Claim are released; the release then changes nothing until Discord `RESUME`.
+  _Superseded by #710_ ("Whatever idles the character claims `DESTINATION`, and never pauses the Pilot", above): the failsafe holds no Pause on mob hitting any more, only its Claim.
 
 ### Pausing, crashing and takeovers
 

@@ -12,7 +12,6 @@ logger = logging.getLogger(f"{PARENT_LOG}.{__name__}")
 class TrainingBot(MapleBot):
     def _decision_makers(self) -> list[type[DecisionMaker]]:
         makers = [
-            decision_makers.MobsHitting,
             decision_makers.Pilot,
             # decision_makers.AbilityPointDistributor,
             decision_makers.PetFood,

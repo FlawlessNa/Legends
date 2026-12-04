@@ -133,7 +133,7 @@ class Observation:
     :ivar minimap_box: The whole minimap, in client px: this frame's, or the
         last one read before it; None before any.
     :ivar play_area: The client above the chat, in client px: what an attack
-        reaches into (`MobsHitting`'s cut). The whole client when the chat is
+        reaches into (the Pilot's hitting cut). The whole client when the chat is
         not found.
     :ivar position: The character's fused virtual position, with its status.
     :ivar position_failure: Why the position read failed, when it raised for

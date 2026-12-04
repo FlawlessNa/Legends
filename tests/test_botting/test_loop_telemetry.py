@@ -1,5 +1,6 @@
 """
-The real-time loop's records (#699): `decision.cycle` from every decision loop,
+The real-time loop's records (#699): `decision.cycle` for each slow decision
+and `decision.cycles` once a second (#711), from every decision loop,
 `engine.loop_lag` from each Engine's probe, and `detection.pass` from every
 detection model call.
 
@@ -28,6 +29,7 @@ from botting.core.engine import Engine
 from botting.core.errors import DecisionMakerCrashed
 from botting.telemetry_events import (
     DECISION_CYCLE,
+    DECISION_CYCLES,
     DETECTION_PASS,
     ENGINE_LOOP_LAG,
 )
@@ -64,6 +66,7 @@ class _Maker(DecisionMaker):
     def __init__(self, *steps: Any) -> None:  # noqa: ANN401 - async callables  # pyright: ignore[reportMissingSuperCall] - no Session
         self.correlation_id = None
         self._cycles = {}
+        self._cycle_window = None
         self._throttle = None
         self._logger_name = __name__
         self.data = SimpleNamespace(ign="Bot")  # pyright: ignore[reportAttributeAccessIssue] - its repr's
@@ -102,46 +105,103 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
     return clock
 
 
-def test_each_decision_records_its_maker_start_time_and_whether_it_sent(
-    clock: _Clock,
-) -> None:
-    async def sends(maker: _Maker) -> None:
-        clock.now += 0.012
-        maker.send(_request())
+@pytest.fixture
+def windows(monkeypatch: pytest.MonkeyPatch) -> Emitted:
+    """Every `decision.cycles`, which goes out with no decision's Correlation ID."""
+    emitted: Emitted = []
+    monkeypatch.setattr(
+        decision_maker_module,
+        "emit_event",
+        lambda cid, event_type, payload, logger_name: emitted.append(
+            (event_type, dict(payload), cid)
+        ),
+    )
+    return emitted
 
-    async def holds(maker: _Maker) -> None:
-        clock.now += 0.003
+
+def _steps(clock: _Clock, *decisions: tuple[float, bool]) -> list[Any]:
+    """Decisions of so many seconds each, sending an Action or not; then a stop."""
+
+    def step(seconds: float, sends: bool) -> Any:  # noqa: ANN401 - an async callable
+        async def decide(maker: _Maker) -> None:
+            clock.now += seconds
+            if sends:
+                maker.send(_request())
+
+        return decide
 
     async def stops(maker: _Maker) -> None:
         raise asyncio.CancelledError
 
-    maker = _Maker(sends, holds, stops)
+    return [*(step(s, sends) for s, sends in decisions), stops]
+
+
+def test_only_a_decision_over_50_ms_is_recorded_on_its_own(
+    clock: _Clock, windows: Emitted
+) -> None:
+    """#711: `decision.cycle` flooded the log, one record per decision."""
+    maker = _Maker(*_steps(clock, (0.012, True), (0.050, False), (0.061, True)))
 
     asyncio.run(maker._decision_loop("loop", maker._decide))
 
-    (first, first_id), (second, second_id) = maker.cycles()
-    assert first == {
+    [(slow, slow_id)] = maker.cycles()
+    assert slow == {
         "decision_maker": "_Maker",
-        "started": 100.0,
-        "elapsed_ms": 12.0,
+        "started": 100.062,
+        "elapsed_ms": 61.0,
         "sent": True,
     }
-    assert second == {
-        "decision_maker": "_Maker",
-        "started": 100.012,
-        "elapsed_ms": 3.0,
-        "sent": False,
-    }
-    # Each carries its own decision's Correlation ID, the one its request got.
-    [request] = maker.pipe.sent  # pyright: ignore[reportAttributeAccessIssue] - the stand-in's
+    # It carries its own decision's Correlation ID, the one its request got.
+    *_, request = maker.pipe.sent  # pyright: ignore[reportAttributeAccessIssue] - the stand-in's
     assert isinstance(request, ActionRequest)
-    assert first_id == request.correlation_id
-    assert second_id not in (None, first_id)
-    # The cancelled third decision is not recorded, and leaves nothing in flight.
+    assert slow_id == request.correlation_id
+    # The cancelled last decision is not recorded, and leaves nothing in flight.
     assert maker._cycles == {}
+    assert windows == [], "under a second: no window yet"
 
 
-def test_a_decision_that_raises_is_recorded_before_the_crash(clock: _Clock) -> None:
+def test_once_a_second_every_decision_is_summed_up(
+    clock: _Clock, windows: Emitted
+) -> None:
+    """
+    `decision.cycles`: the window closes on the first decision to end a second
+    or more after it opened, and counts it; the next opens there.
+    """
+    decisions = [(0.010, True), (0.020, False), (0.030, False), (0.950, True)]
+    maker = _Maker(*_steps(clock, *decisions, (0.004, False), (1.0, False)))
+
+    asyncio.run(maker._decision_loop("loop", maker._decide))
+
+    assert windows == [
+        (
+            DECISION_CYCLES,
+            {
+                "decision_maker": "_Maker",
+                "cycles": 4,
+                "sent": 2,
+                "median_ms": 25.0,
+                "max_ms": 950.0,
+            },
+            None,
+        ),
+        (
+            DECISION_CYCLES,
+            {
+                "decision_maker": "_Maker",
+                "cycles": 2,
+                "sent": 0,
+                "median_ms": 502.0,
+                "max_ms": 1000.0,
+            },
+            None,
+        ),
+    ]
+    assert [p["elapsed_ms"] for p, _ in maker.cycles()] == [950.0, 1000.0]
+
+
+def test_a_slow_decision_that_raises_is_recorded_before_the_crash(
+    clock: _Clock, windows: Emitted
+) -> None:
     async def raises(maker: _Maker) -> None:
         clock.now += 0.5
         raise ValueError("broken")
@@ -157,10 +217,13 @@ def test_a_decision_that_raises_is_recorded_before_the_crash(clock: _Clock) -> N
     assert maker.records[0][0] == DECISION_CYCLE
 
 
-def test_a_send_for_a_decision_already_over_marks_no_decision(clock: _Clock) -> None:
+def test_a_send_for_a_decision_already_over_marks_no_decision(
+    clock: _Clock, windows: Emitted
+) -> None:
     """A task an earlier decision started sends under that decision's id."""
 
     async def sends_late(maker: _Maker) -> None:
+        clock.now += 0.1
         maker.send(_request(), correlation_id="an earlier decision")
 
     async def stops(maker: _Maker) -> None:

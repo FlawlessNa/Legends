@@ -42,6 +42,7 @@ from botting.logging_config import producer_logger_name
 from botting.telemetry_events import (
     DECISION_CRASHED,
     DECISION_CYCLE,
+    DECISION_CYCLES,
     DECISION_PAUSED,
     DECISION_RESUMED,
 )
@@ -280,7 +281,7 @@ def emitted(
 ) -> list[tuple[str | None, str, Mapping[str, object]]]:
     """
     Every Telemetry Record the DecisionMakers and the Supervisor emit, but each
-    decision's own `decision.cycle` (`test_loop_telemetry.py`).
+    decision's own `decision.cycle` and `decision.cycles` (`test_loop_telemetry.py`).
     """
     records: list[tuple[str | None, str, Mapping[str, object]]] = []
 
@@ -290,7 +291,7 @@ def emitted(
         payload: Mapping[str, object] | None = None,
         logger_name: str | None = None,
     ) -> None:
-        if event_type != DECISION_CYCLE:
+        if event_type not in (DECISION_CYCLE, DECISION_CYCLES):
             records.append((correlation_id, event_type, dict(payload or {})))
 
     mocker.patch("botting.core.decision_maker.emit_event", side_effect=record)
@@ -778,6 +779,27 @@ def test_pause_for_user_holds_until_resume_and_nothing_else() -> None:
 
             bot.resume()
             assert await _is_running(worker)
+
+    asyncio.run(scenario())
+
+
+def test_a_decision_maker_can_wait_for_the_users_next_resume_pausing_nothing() -> None:
+    """#710: what a stand-by holding a Claim waits on, instead of a Pause."""
+
+    async def scenario() -> None:
+        async with _bot(Worker, Idle) as (bot, _):
+            idle = _dm(bot, Idle)
+            since = idle.user_resumes()
+            waiting = asyncio.create_task(idle.until_user_resumes(since))
+            await asyncio.sleep(0.01)
+            assert not waiting.done()
+            assert await _is_running(_dm(bot, Worker))
+
+            bot.resume()
+            await asyncio.wait_for(waiting, 1.0)
+            assert idle.user_resumes() == since + 1
+            # A RESUME that already came returns at once.
+            await asyncio.wait_for(idle.until_user_resumes(since), 0.1)
 
     asyncio.run(scenario())
 

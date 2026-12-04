@@ -133,6 +133,29 @@ def test_a_jump_straight_up_into_a_ropes_bottom_grabs_it() -> None:
     assert {c.movement_type for c in climbs} == {MovementTypes.CLIMB_UP}
 
 
+def test_only_the_last_piece_of_a_climb_onto_a_platform_tops_out() -> None:
+    """
+    `ladder_climb`'s ladder joins the floor to a shelf 500 px up (#722): the
+    climb is cut into pieces, and the one that reaches the shelf tops out.
+    """
+    plan = _plan("ladder_climb", (300.0, 0.0), (400.0, -500.0))
+
+    climbs = [c for c in plan if c.movement_type is MovementTypes.CLIMB_UP]
+    assert len(climbs) > 1
+    assert [c.tops_out for c in climbs] == [False] * (len(climbs) - 1) + [True]
+    assert climbs[-1].end == (300.0, -500.0)
+
+
+def test_a_climb_that_stays_on_its_rope_does_not_top_out() -> None:
+    """Up `rope_grab`'s rope, to a point on it, and down `ladder_climb`'s."""
+    up = _plan("rope_grab", (300.0, 0.0), (300.0, -150.0))
+    down = _plan("ladder_climb", (400.0, -500.0), (300.0, 0.0))
+
+    climbs = [c for c in up + down if c.movement_type in movement_mechanics_v2._CLIMBS]  # pyright: ignore[reportPrivateUsage]
+    assert climbs
+    assert not any(c.tops_out for c in climbs)
+
+
 def test_a_fall_off_a_ropes_bottom_is_a_climb_down_lasting_the_fall() -> None:
     """`rope_grab`'s right rope is walled in: below its middle, it is left by falling."""
     plan = _plan("rope_grab", (500.0, -98.0), (428.0, 0.0))
@@ -229,6 +252,57 @@ def test_a_climb_lasts_its_length_at_the_climb_speed() -> None:
 
     ((t_down, t_up),) = wrapper.holds["up"]
     assert t_up - t_down >= 0.5
+
+
+def test_a_climb_that_tops_out_holds_up_past_the_top_by_the_margin() -> None:
+    """
+    #722: held for its length at the climb speed, a climb stopped 2 to 4 px
+    under the top, on the ladder's tip, where a walk moves nothing.
+    """
+    top = movement_mechanics_v2.CLIMB_TOP_MARGIN
+    for margin, tops_out in ((top, True), (10.0, True), (top, False)):
+        plan = (
+            _MovementComponent(MovementTypes.CLIMB_UP, 50.0, tops_out=tops_out),
+            _MovementComponent(MovementTypes.END_OF_MOVEMENT, 0),
+        )
+        random.seed(0)
+        wrapper = compile_movements(
+            NOBODY,
+            movements=plan,
+            handle=0,
+            ign="T",
+            speed=1e9,
+            climb_speed=100.0,
+            climb_top_margin=margin,
+        )
+        assert wrapper is not None
+
+        ((t_down, t_up),) = wrapper.holds["up"]
+        past = margin / 100.0 if tops_out else 0.0
+        assert t_up - t_down == pytest.approx(0.5 + past, abs=0.02)
+
+
+def test_a_climb_into_a_walk_holds_up_past_the_top_too() -> None:
+    """
+    Followed by a walk, the climb still goes on past the top: `up` comes up,
+    and the walk starts, the margin later than without it.
+    """
+
+    def holds(tops_out: bool) -> tuple[float, float]:
+        plan = (
+            _MovementComponent(MovementTypes.CLIMB_UP, 50.0, tops_out=tops_out),
+            _MovementComponent(MovementTypes.WALK_RIGHT, 62.5),
+            _MovementComponent(MovementTypes.END_OF_MOVEMENT, 0),
+        )
+        wrapper = _compile(plan)
+        ((_, up_released),) = wrapper.holds["up"]
+        ((walk_starts, _),) = wrapper.holds["right"]
+        return up_released, walk_starts
+
+    margin = movement_mechanics_v2.CLIMB_TOP_MARGIN / PHYSICS.climb_speed
+    past, short = holds(True), holds(False)
+    assert past[0] - short[0] == pytest.approx(margin, abs=0.005)
+    assert past[1] - short[1] == pytest.approx(margin, abs=0.005)
 
 
 @pytest.mark.parametrize("flight", [0.2, 0.555, 1.1])

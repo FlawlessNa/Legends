@@ -14,19 +14,22 @@ second, and does three things:
   so the failsafe must not pause mob hitting and type in the chat beside them.
   The Pause is released when settled ends, and when `AreaWatch` is cancelled.
 - **Nothing is left to go for.** When `free_share` has been 0 for
-  `STAND_BY_AFTER`, a second alert rides on an Action that releases the movement
-  keys and cancels `Pilot`'s Action in flight (as Movement recovery's
-  Escalate does), `area.stand_by` is emitted, and `Pilot` and
-  `CheckMobsStillSpawn` are paused until Discord `RESUME`. `MobsHitting` is not
-  paused: the character still hits whatever comes into its reach. `AreaWatch`
-  is not paused either, since it has to say when they leave. It never asks
-  whether `RESUME` came: it stands by again only once `free_share` has risen
-  above 0 and then been 0 for `STAND_BY_AFTER` again.
+  `STAND_BY_AFTER`, a second alert goes, `area.stand_by` is emitted,
+  `CheckMobsStillSpawn` is paused until Discord `RESUME`, and the character
+  stands by at its spot: a second decision loop (`_stand_by_here`) holds a Claim
+  on `DESTINATION` at where it stands until the user sends `RESUME`. Nothing
+  pauses the `Pilot` (#710): it walks to the claimed spot and stands there,
+  and it still hits whatever comes into its reach. `AreaWatch` is not paused
+  either, since it has to say when they leave. It stands by again only once
+  `free_share` has risen above 0 and then been 0 for `STAND_BY_AFTER` again.
+  The Claim is released by `RESUME`, and, as every Claim, when `AreaWatch` is
+  paused (a GM's line); it is taken again where the character is when
+  `AreaWatch` runs again, unless `RESUME` came meanwhile.
 - **Settled ends.** A last message and `area.player_left`; when it stood by
   since they settled, the message adds that `RESUME` may be needed.
 
-The release of the movement keys at stand-by is the only input it ever sends.
-Nothing here pauses, delays or cancels a cast. With no `configs/discord.ini`,
+It sends no input: standing by is the Pilot's, at the claimed spot. Nothing
+here pauses, delays or cancels a cast. With no `configs/discord.ini`,
 no Discord request is sent and everything else happens.
 
 The telemetry carries counts only: no name, no position, no chat line of another
@@ -38,17 +41,19 @@ import logging
 import multiprocessing.connection
 import multiprocessing.managers
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Final
 
-from botting import PARENT_LOG, controller
+from botting import PARENT_LOG
 from botting.core import (
     ActionRequest,
     BotData,
+    ClaimHeld,
+    DecisionLoop,
     DecisionMaker,
     DiscordRequest,
-    action_names,
+    fixed,
 )
 from maple.actions import priorities
 from maple.telemetry_events import (
@@ -60,8 +65,15 @@ from maple.telemetry_events import (
 from paths import ROOT
 
 from .ensure_mob_still_spawn import CheckMobsStillSpawn
-from .pilot import Pilot
-from .providers import AREA_PRESENCE, FRAME, HANDLE
+from .providers import (
+    AREA_PRESENCE,
+    DESTINATION,
+    FRAME,
+    HANDLE,
+    POSITION,
+    WORLD_MAP,
+    position_or_unsure,
+)
 from .providers.hunting_area import NOBODY, AreaPresence
 
 logger = logging.getLogger(f"{PARENT_LOG}.{__name__}")
@@ -79,6 +91,9 @@ DECIDES_EVERY: Final = 1.0
 SETTLED_REASON: Final = "someone has settled in the Hunting Area"
 """Why `CheckMobsStillSpawn` is paused while someone has settled."""
 
+STAND_BY_REASON: Final = "no part of the Hunting Area is left to go for"
+"""Why the character stands by: the Claim's reason, and the Pause's."""
+
 
 class AreaWatch(DecisionMaker):
     """
@@ -87,9 +102,10 @@ class AreaWatch(DecisionMaker):
     """
 
     _throttle = DECIDES_EVERY
-    reads = (AREA_PRESENCE, FRAME, HANDLE)
-    pauses = (Pilot, CheckMobsStillSpawn)
-    cancels = (Pilot,)
+    reads = (AREA_PRESENCE, FRAME, HANDLE, WORLD_MAP, POSITION)
+    pauses = (CheckMobsStillSpawn,)
+    #: Where the character stands by.
+    steers = (DESTINATION,)
 
     def __init__(
         self,
@@ -120,9 +136,43 @@ class AreaWatch(DecisionMaker):
         self._crowded_since: float | None = None
         #: Whether it stood by for the crowding in progress.
         self._stood_by_here = False
+        #: While it stands by, how many `RESUME`s the user had sent when it
+        #: began; None when it does not stand by.
+        self._standing_by_since: int | None = None
 
     def setup(self) -> None:
         self._discord = self._discord_config.is_file()
+
+    def loops(self) -> Sequence[DecisionLoop]:
+        """Watching the area, and standing by when told to."""
+        return (
+            DecisionLoop(repr(self), self._decide),
+            DecisionLoop(f"{self} - Stand by", self._stand_by_here),
+        )
+
+    async def _stand_by_here(self) -> None:
+        """
+        While it stands by, hold a Claim on `DESTINATION` at the character's
+        spot until the user sends `RESUME`. An unsure position, or a key someone
+        else claims, is tried again on the next decision.
+        """
+        since = self._standing_by_since
+        if since is None:
+            return
+        if self.user_resumes() > since:
+            self._standing_by_since = None
+            return
+        reading = position_or_unsure(self)
+        if reading.value is None:
+            return
+        spot = (float(reading.value.x), float(reading.value.y))
+        try:
+            async with self.claim(DESTINATION, fixed(spot), reason=STAND_BY_REASON):
+                await self.until_user_resumes(since)
+        except ClaimHeld as held:
+            logger.info("%s can't stand by yet: %s", self, held)
+            return
+        self._standing_by_since = None
 
     async def _decide(self) -> None:
         presence = self.read(AREA_PRESENCE)
@@ -184,30 +234,13 @@ class AreaWatch(DecisionMaker):
             "%s: nothing is left to go for in the Hunting Area; standing by.",
             self.data.ign,
         )
-        ign = self.data.ign
-        self.send(
-            ActionRequest(
-                f"{self} - Stand by",
-                _release_movement_keys,
-                ign=ign,
-                priority=priorities.FAILSAFE,
-                requeue_if_not_scheduled=True,
-                cancels_itself=True,
-                cancel_tasks=action_names(Pilot, ign),
-                discord_request=self._discord_request(
-                    f"{ign}: nothing is left to go for in the Hunting Area, so "
-                    "the character is standing by with its keys released. It "
-                    "still hits what comes into its reach. Send RESUME to "
-                    "hunt again."
-                ),
-                args=(self.read(HANDLE),),
-            )
+        self._alert(
+            f"{self.data.ign}: nothing is left to go for in the Hunting Area, so "
+            "the character is standing by where it is. It still hits what comes "
+            "into its reach. Send RESUME to hunt again."
         )
-        self.pause_for_user(
-            Pilot,
-            CheckMobsStillSpawn,
-            reason="no part of the Hunting Area is left to go for",
-        )
+        self.pause_for_user(CheckMobsStillSpawn, reason=STAND_BY_REASON)
+        self._standing_by_since = self.user_resumes()
 
     def _left(self, presence: AreaPresence | None) -> None:
         stood_by = self._stood_by
@@ -259,11 +292,6 @@ def _payload(presence: AreaPresence | None) -> AreaWatchPayload:
     """How many other players are inside, and `free_share`; counts only."""
     presence = presence or NOBODY
     return {"inside": presence.inside, "free_share": presence.free_share}
-
-
-async def _release_movement_keys(handle: int) -> None:
-    """The one input `AreaWatch` sends, run in Main Process."""
-    controller.release_keys(["left", "up", "down", "right"], handle)
 
 
 async def _noop() -> None:

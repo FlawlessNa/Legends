@@ -104,8 +104,13 @@ DECISION_RESUMED: Final = "decision.resumed"
 DECISION_CRASHED: Final = "decision.crashed"
 #: One decision of a decision loop returned or raised: which DecisionMaker, when
 #: it started, how long it took and whether it sent an Action. A cancelled one
-#: is not recorded. It carries the decision's Correlation ID (#699).
+#: is not recorded. It carries the decision's Correlation ID (#699). Since #711,
+#: only a decision over 50 ms is (`decision.cycles` counts every one).
 DECISION_CYCLE: Final = "decision.cycle"
+#: About once a second, one DecisionMaker's decisions in it: how many, how many
+#: sent an Action, and their median and longest time (#711). It carries no
+#: Correlation ID: it sums up many decisions.
+DECISION_CYCLES: Final = "decision.cycles"
 
 # --- detection ------------------------------------------------------------
 #: A detection model was asked for an image's detections
@@ -220,6 +225,22 @@ class DecisionCyclePayload(TypedDict):
     elapsed_ms: float
     #: Whether the decision sent an Action through `DecisionMaker.send`.
     sent: bool
+
+
+class DecisionCyclesPayload(TypedDict):
+    """
+    ``decision.cycles``: one DecisionMaker's decisions over about a second,
+    those under 50 ms that ``decision.cycle`` no longer records included.
+    """
+
+    #: The DecisionMaker's class name.
+    decision_maker: str
+    #: How many decisions returned or raised (a cancelled one is not counted).
+    cycles: int
+    #: How many of them sent an Action through `DecisionMaker.send`.
+    sent: int
+    median_ms: float
+    max_ms: float
 
 
 class DetectionPassPayload(TypedDict):

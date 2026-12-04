@@ -37,7 +37,7 @@ def refuse_buff_lists(included_buffs: object, excluded_buffs: object) -> None:
 
 def refuse_training_skill(training_skill: object) -> None:
     """
-    `training_skill` named the one skill `MobsHitting` cast. It casts the
+    `training_skill` named the one skill the bot cast. The `Pilot` casts the
     profile's `attacks` now, an ordered list (#638, spec #631 § 6).
 
     :raises ProfileError: `training_skill` is set.
@@ -45,7 +45,7 @@ def refuse_training_skill(training_skill: object) -> None:
     if training_skill is None:
         return
     raise ProfileError(
-        f"`training_skill: {training_skill}` is retired (#638): `MobsHitting` "
+        f"`training_skill: {training_skill}` is retired (#638): the `Pilot` "
         "casts the profile's `attacks`, in order, each a skill and how many mobs "
         "must be in its reach, such as "
         f"`attacks: [{{skill: {training_skill}, min_mobs: 1}}]`."

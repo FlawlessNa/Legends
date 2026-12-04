@@ -182,6 +182,10 @@ class Supervisor:
         self._slots = [_Slot(dm) for dm in decision_makers]
         self._declared = dict(declared_pauses)
         self._tg: asyncio.TaskGroup | None = None
+        #: How many times the user sent Discord `RESUME` to this Bot.
+        self.resumes = 0
+        #: What `until_resumed` waits on: each woken at the next `RESUME`.
+        self._resume_waiters: list[asyncio.Future[None]] = []
         for dm in decision_makers:
             dm._supervisor = self  # pyright: ignore[reportPrivateUsage] - its owner
 
@@ -368,10 +372,16 @@ class Supervisor:
 
     def resume_for_user(self) -> list[Pause]:
         """
-        Discord `RESUME`: release every user-held Pause. Scoped Pauses stay
-        held: their blocks are still running.
+        Discord `RESUME`: release every user-held Pause, and wake whatever
+        waits for the user (`until_resumed`). Scoped Pauses stay held: their
+        blocks are still running.
         :return: The Pauses released.
         """
+        self.resumes += 1
+        waiters, self._resume_waiters = self._resume_waiters, []
+        for waiter in waiters:
+            if not waiter.done():
+                waiter.set_result(None)
         released: list[Pause] = []
         for slot in self._slots:
             for pause in list(slot.pauses):
@@ -383,3 +393,19 @@ class Supervisor:
                         None, DECISION_RESUMED, pause.payload(), logger_name=__name__
                     )
         return released
+
+    async def until_resumed(self, after: int) -> None:
+        """
+        Return once the user has sent Discord `RESUME` more than `after` times
+        (`resumes`): at once when they already have. What a DecisionMaker that
+        idles the character until a human says so waits on, without pausing
+        anything.
+        """
+        while self.resumes <= after:
+            waiter = asyncio.get_running_loop().create_future()
+            self._resume_waiters.append(waiter)
+            try:
+                await waiter
+            finally:
+                if waiter in self._resume_waiters:
+                    self._resume_waiters.remove(waiter)

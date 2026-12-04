@@ -95,7 +95,7 @@ class _Session:
 
 def _session(tmp_path: Path) -> Path:
     s = _Session()
-    rotation, hitting = f"Rotation({IGN})", f"MobsHitting({IGN})"
+    rotation, hitting = f"Rotation({IGN})", f"Pilot({IGN})"
     # Four plans: starts 0.3, 1.2 and 0.5 s apart.
     s.plan(0.0, "a", (0.0, 0.0), (100.0, 0.0), "WALK_RIGHT")
     s.key("right", 0.0, 0.2, "a")
@@ -123,7 +123,7 @@ def _session(tmp_path: Path) -> Path:
     s.key("ctrl", 0.5, 0.9, "h")
 
     for elapsed, sent in ((10.0, False), (20.0, True), (30.0, False)):
-        cycle = {"decision_maker": "MobsHitting", "started": MONO, "sent": sent}
+        cycle = {"decision_maker": "Pilot", "started": MONO, "sent": sent}
         s.add(1.0, "decision.cycle", {**cycle, "elapsed_ms": elapsed})
     s.add(
         1.0,
@@ -159,7 +159,7 @@ def test_plans_their_gaps_and_what_came_before_each(printed: str) -> None:
     assert "gap between starts: median 500.0, p10 340.0, p90 1060.0 ms" in printed
     assert "3 of 4 start from the read their Path was planned from" in printed
     assert "    completed: 1" in printed
-    assert "    cancelled by MobsHitting: 1" in printed
+    assert "    cancelled by Pilot: 1" in printed
     assert "    blocked: 1" in printed
     assert "destination changed since the previous plan: 1" in printed
 
@@ -177,7 +177,7 @@ def test_direction_key_holds_and_the_gaps_between(printed: str) -> None:
 
 def test_cycles_loop_lag_and_detection_passes(printed: str) -> None:
     assert (
-        "MobsHitting: 3 cycles, 1 sent an Action; median 20.0, p90 28.0, max 30.0 ms"
+        "Pilot: 3 cycles, 1 sent an Action; median 20.0, p90 28.0, max 30.0 ms"
         in printed
     )
     assert "Rotation: 1 cycles, 1 sent an Action; median 5.0" in printed
@@ -269,3 +269,93 @@ def test_the_command_line_reads_a_session_and_refuses_a_missing_one(
 def test_percentiles_interpolate_between_ranks() -> None:
     assert mcr.percentile([1.0, 2.0, 3.0, 4.0], 50) == 2.5
     assert mcr.percentile([10.0], 90) == 10.0
+
+
+def _verified(tmp_path: Path) -> str:
+    """A Session of the #705 records, each verification number known."""
+    s = _Session()
+    # Two casts: in_reach at 1.0 -> key at 1.2 (200 ms), at 5.0 -> key 5.4 (400).
+    s.add(1.0, "combat.in_sight", {"mobs": 1, "frame_at": MONO + 0.5}, "r1")
+    s.add(1.0, "combat.in_reach", {"frame_at": MONO + 1.0}, "r1")
+    s.add(
+        1.25,
+        "combat.mobs_hit",
+        {"frame_at": MONO + 1.1, "in_reach": "r1", "in_sight": "r1"},
+        "r1",
+    )
+    s.key("ctrl", 1.2, 1.3, "r1")
+    s.add(5.0, "combat.in_reach", {"frame_at": MONO + 5.0}, "r2")
+    s.add(
+        5.45,
+        "combat.mobs_hit",
+        {"frame_at": MONO + 5.1, "in_reach": "r2", "in_sight": None},
+        "r2",
+    )
+    s.key("ctrl", 5.4, 5.5, "r2")
+    s.add(2.0, "perception.rate", {"gaps_ms": [100, 100, 100, 300], "future_field": 1})
+    for reason in ("target", "move_ended", "move_ended", "resumed"):
+        s.add(3.0, "pilot.replanned", {"reason": reason}, None)
+    s.add(0.0, "destination.target", {"why": "mobs"})
+    s.add(5.0, "destination.target", {"why": "look_around"})
+    s.add(10.0, "destination.target", {"why": "mobs"})
+    # A standing key ask, and one far from its spot.
+    s.add(3.0, "pilot.keys", {"keys": ["left"], "position": [10, 0], "spot": [12, 0]})
+    s.add(3.1, "pilot.keys", {"keys": ["left"], "position": [10, 0], "spot": [500, 0]})
+    s.add(3.2, "pilot.keys", {"keys": [], "position": [10, 0], "spot": [10, 0]})
+    # A reversal: left up at 6.0, right down at 6.5.
+    s.key("left", 5.8, 6.0, "p")
+    s.key("right", 6.5, 6.9, "q")
+    s.add(6.0, "action.blocked", {"identifier": f"Pilot({IGN}) hold", "priority": 1})
+    s.add(6.0, "action.scheduled", {"identifier": f"Pilot({IGN}) hold", "priority": 1})
+    s.add(
+        7.0,
+        "decision.cycles",
+        {
+            "decision_maker": "Pilot",
+            "cycles": 10,
+            "sent": 2,
+            "median_ms": 3.0,
+            "max_ms": 60.0,
+        },
+    )
+    for worst in (10.0, 20.0, 100.0):
+        s.add(
+            7.0,
+            "engine.loop_lag",
+            {"engine": f"Engine({IGN})", "median_ms": 1.0, "max_ms": worst},
+        )
+    session = load_session(s.write(tmp_path / "v") / "telemetry.jsonl")
+    return chr(10).join(mcr.report(session))
+
+
+def test_the_verification_numbers_sit_next_to_their_targets(tmp_path: Path) -> None:
+    printed = _verified(tmp_path)
+
+    assert "2 of 2 runs led to a cast; median 300.0, p90 380.0, max 400.0 ms" in printed
+    assert (
+        "stretch median <= 150, p90 <= 250; fallback median <= 200, p90 <= 300 -> misses all"
+        in printed
+    )
+    assert (
+        "Sight to cast (combat.in_sight -> the cast's attack key.down): 1 of 1"
+        in printed
+    )
+    assert "4 gaps over 1 s; median 100.0, p90 240.0" in printed
+    assert "target p90 <= 150 -> misses it" in printed
+    assert "4: move_ended 2, target 1, resumed 1" in printed
+    assert "mobs or casting 51%, look_around 49%" in printed
+    assert "1 of 2 asking for one" in printed
+    assert "1 over 4 replans (pilot.replanned): 25.0 per 100" in printed
+    assert "1 of 2 sent (Pilot hold 1)" in printed
+    assert "3 s; median 20.0, p90 84.0, max 100.0 ms" in printed
+    assert "Pilot: 1 s, 10 cycles, 2 sent an Action" in printed
+    assert IGN not in printed
+
+
+def test_a_run_meeting_the_fallback_says_which() -> None:
+    assert mcr.verdict("reaction", {"median": 180.0, "p90": 280.0}).endswith(
+        "meets fallback"
+    )
+    assert mcr.verdict("reaction", {"median": 100.0, "p90": 200.0}).endswith(
+        "meets stretch"
+    )

@@ -1,7 +1,9 @@
 """
 `CheckMobsStillSpawn`'s takeover (#441): an ordinary DecisionMaker holding a
-Pause on mob hitting and a Claim on `DESTINATION` for as long as its failsafe
-runs, which leaves nothing paused or claimed behind, however it ends.
+Claim on `DESTINATION` for as long as its failsafe runs, which leaves nothing
+claimed behind, however it ends. It pauses nothing (#710, #705's R5): the Pilot
+wanders to its points and hits what comes into reach on the way
+(`test_pilot.py`).
 
 The Pauses, the Claim, the Supervisor that holds the Pauses and the Provider
 that serves `DESTINATION` are the production ones; the chat toggle, the
@@ -24,7 +26,6 @@ from botting.screen import Reading
 from maple.decision_makers import (
     CheckMobsStillSpawn,
     CheckStillInMap,
-    MobsHitting,
     Pilot,
 )
 from maple.decision_makers.providers import (
@@ -52,7 +53,7 @@ def _here() -> Reading[VirtualPosition]:
 
 
 class _Bot:
-    """A Bot's mob-spawn check, mob hitting, and the Supervisor holding Pauses."""
+    """A Bot's mob-spawn check, the Pilot, and the Supervisor holding Pauses."""
 
     def __init__(
         self, mocker: MockerFixture, provider: DestinationProvider | None = None
@@ -73,10 +74,10 @@ class _Bot:
             mob_spawn_alert_timer=60.0,
             mob_spawn_alert_threshold=3,
         )
-        self.hitting = object.__new__(MobsHitting)
+        self.pilot = object.__new__(Pilot)
         self.supervisor = Supervisor(
             "T",
-            [self.check, self.hitting],
+            [self.check, self.pilot],
             resolve_pauses([CheckMobsStillSpawn]),
         )
         self.toggles = 0
@@ -102,13 +103,13 @@ def bot(mocker: MockerFixture) -> _Bot:
     return _Bot(mocker)
 
 
-def test_the_failsafe_pauses_mob_hitting_and_wanders_until_mobs_return(
+def test_the_failsafe_wanders_until_mobs_return_and_pauses_nothing(
     bot: _Bot,
 ) -> None:
     during: dict[str, object] = {}
 
     async def mobs_return() -> None:
-        during["hitting"] = bot.paused(MobsHitting)
+        during["pilot"] = bot.paused(Pilot)
         during["claim"] = bot.data.claim_on(DESTINATION)
         await asyncio.sleep(0)
 
@@ -116,12 +117,11 @@ def test_the_failsafe_pauses_mob_hitting_and_wanders_until_mobs_return(
 
     asyncio.run(bot.check._failsafe())
 
-    assert during["hitting"] == [PauseKind.SCOPED]
+    assert during["pilot"] == [], "the Pilot still hits while it wanders"
     claim = during["claim"]
     assert claim is not None
     assert claim.holder == f"CheckMobsStillSpawn({bot.data.ign})"  # type: ignore[attr-defined]
     # Handed back once mobs returned, and the chat shown again.
-    assert bot.paused(MobsHitting) == []
     assert bot.data.claim_on(DESTINATION) is None
     assert bot.toggles == 2
     assert RECOVERY_MOB_SPAWN_RESTORED in bot.emitted
@@ -147,7 +147,7 @@ def test_the_failsafe_cancelled_half_way_leaves_nothing_paused_or_claimed(
     async def scenario() -> None:
         failsafe = asyncio.create_task(bot.check._failsafe())
         await wandering.wait()
-        assert bot.paused(MobsHitting) == [PauseKind.SCOPED]
+        assert bot.paused(Pilot) == []
         assert bot.data.claim_on(DESTINATION) is not None
         failsafe.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -155,7 +155,6 @@ def test_the_failsafe_cancelled_half_way_leaves_nothing_paused_or_claimed(
 
     asyncio.run(scenario())
 
-    assert bot.paused(MobsHitting) == []
     assert bot.data.claim_on(DESTINATION) is None
     assert bot.data.read(DESTINATION) == before, (
         "the Provider's own destination is back"
@@ -164,9 +163,8 @@ def test_the_failsafe_cancelled_half_way_leaves_nothing_paused_or_claimed(
 
 def test_a_failsafe_that_times_out_stops_the_bot_for_the_user(bot: _Bot) -> None:
     """
-    The classes the legacy shim left disabled, mob hitting included, now held
-    by the user until Discord `RESUME`, and taken before the failsafe's own
-    Pause on mob hitting is released, so mob hitting never runs in between.
+    The classes the legacy shim left disabled, held by the user until Discord
+    `RESUME`: the Pilot's hitting stops with it.
     """
 
     async def times_out() -> None:
@@ -182,12 +180,11 @@ def test_a_failsafe_that_times_out_stops_the_bot_for_the_user(bot: _Bot) -> None
         Pilot,
         CheckMobsStillSpawn,
         CheckStillInMap,
-        MobsHitting,
         reason="mobs did not spawn again",
     )
-    assert bot.paused(MobsHitting) == [PauseKind.USER]
+    assert bot.paused(Pilot) == [PauseKind.USER]
     assert bot.paused(CheckMobsStillSpawn) == [PauseKind.USER]
-    assert all(p.holder == USER for p in bot.supervisor.held(MobsHitting))
+    assert all(p.holder == USER for p in bot.supervisor.held(Pilot))
     assert bot.data.claim_on(DESTINATION) is None
     bot.reactions.react.assert_called_once_with("advanced")
     assert bot.toggles == 1, "the chat was hidden, and never shown again"
@@ -195,7 +192,6 @@ def test_a_failsafe_that_times_out_stops_the_bot_for_the_user(bot: _Bot) -> None
 
 def test_what_it_pauses_and_steers_is_declared() -> None:
     assert resolve_pauses([CheckMobsStillSpawn])[CheckMobsStillSpawn] == {
-        MobsHitting,
         Pilot,
         CheckMobsStillSpawn,
         CheckStillInMap,

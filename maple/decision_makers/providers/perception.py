@@ -87,7 +87,7 @@ class PerceptionProvider(Provider):
 
     **Each Observation's box is kept** in `ON_SCREEN_POSITION` as it is
     published, found or not, so `peek(ON_SCREEN_POSITION)` is the last box
-    found even when nothing reads the key: the fallback of `MobsHitting` and
+    found even when nothing reads the key: the fallback of the Pilot's hitting and
     the smart source when an Observation has none.
 
     **A Pause does not stop it.** The task runs beside the Supervisor, so a

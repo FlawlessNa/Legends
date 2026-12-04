@@ -1,5 +1,5 @@
 """
-Which attack a decision of `MobsHitting` casts, and which way it faces (spec
+Which attack a decision of the `Pilot` casts, and which way it faces (spec
 #631 § 6, "Each decision"): pure functions of the profile's attacks, the mobs
 found on one frame, and where the character stands on it.
 

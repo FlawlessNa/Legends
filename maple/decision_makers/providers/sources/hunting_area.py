@@ -8,7 +8,7 @@ recently; and away from players who have settled.
 placed through its Camera (a box, not its feet: a narrow band reach at chest
 height would count no mob on the character's own platform), whose feet stand
 inside the rectangle (`HUNTING_AREA`). A mob is reached from a spot as
-`MobsHitting` reaches it on screen (`placed_reach`): its box overlaps the
+the Pilot's hitting reaches it on screen (`placed_reach`): its box overlaps the
 reach by at least one client px on each axis, converted to virtual px with
 that frame's scale (`Camera.scale`); nothing is cut at the chat. Once someone
 has settled (`AREA_PRESENCE`), a mob within `NEAR` of one of `others` is not

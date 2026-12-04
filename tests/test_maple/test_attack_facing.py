@@ -1,6 +1,6 @@
 """
-Which way a cast of `MobsHitting` faces (#638, spec #631 § 6, "Facing"), as
-pure functions of `attack_choice`: no `MobsHitting`, no detection.
+Which way a cast of the Pilot faces (#638, spec #631 § 6, "Facing"), as
+pure functions of `attack_choice`: no Pilot, no detection.
 
 The facing used to point at the mob closest to the box's centre, whatever the
 skill reached (#51). It is now chosen among the sides where the attack fires:
