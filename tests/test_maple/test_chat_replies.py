@@ -55,6 +55,7 @@ from maple.telemetry_events import (
     CHAT_REPLY_SENT,
     CHAT_REPLY_SILENT,
 )
+from tests.test_maple import serving
 from tests.test_maple.serving import assemble, serve
 
 IGN = "Mapler"
@@ -244,6 +245,8 @@ class Harness:
         )
         assemble(served, ChatReplies)
         self.data = served.data
+        #: The client's capture, which counts its grabs.
+        self.client = served.client
         #: The replies switch, as `REPLIES OFF|ON` and a `WRITE` switch it.
         self.switch = served.replies
         config = tmp_path / "discord.ini"
@@ -341,6 +344,24 @@ async def started(h: Harness) -> None:
 
 
 # --- one reply per burst --------------------------------------------------------------
+
+
+def test_a_cycle_reads_the_latest_frame_and_captures_nothing(
+    harness: Callable[..., Harness], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A refresh of the frame every 0.5 s blocked the loop for a pass or two
+    (#721): each cycle reads the chat on the latest Observation's frame. The
+    stand-in's frame is kept for an hour, so only a refresh would capture.
+    """
+    monkeypatch.setattr(serving, "FRAME_REFRESH", 3600.0)
+    h = harness()
+    scenario(lambda: started(h))
+    grabs = h.client.grabs
+
+    scenario(lambda: h.run(2.0))
+
+    assert h.client.grabs == grabs
 
 
 def test_a_whisper_is_answered_on_whisper_with_the_characters_keys(

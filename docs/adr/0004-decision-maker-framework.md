@@ -164,6 +164,9 @@ This amendment starts with epic #705 (movement and combat); its later tickets ex
   Rejected: a perception process, which would pickle frames and need a second GPU context; detection on the loop, which keeps the stalls.
 - **`refresh(FRAME)` still means "a frame captured after this call".**
   It queues a pass on the worker and blocks the loop until it is done, as a refresh of the frame always has, so a decision that refreshes after its own keypress sees its effect.
+  Amended by #721: that blocks the loop for the pass in flight and its own, about two passes, so a decision loop doesn't refresh.
+  A check that polls reads the latest Observation, a pass or two old; one that must see its own effect awaits `fresh_observation`, which waits for an Observation captured after the call while the loop runs.
+  Only a synchronous update or predicate (a menu's key, a validator's check of its own key) still refreshes.
 - **A failed position read is carried, not acted on.**
   The Observation holds why it failed; reading `POSITION` raises it on the loop, into `MinimapRecovery`, the same trigger and the same input as before.
 - **Each Observation's box is stored in `ON_SCREEN_POSITION` as it is published**, found or not, so `peek` gives the last box found, as it did when `MobsHitting` read the key each decision; a derived key nobody reads would keep only its first value.

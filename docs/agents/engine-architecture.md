@@ -75,7 +75,9 @@ generic; the Observation and `perceive` are `maple`'s
   that follows it (`refresh(FRAME)` after a DecisionMaker's own keypress),
   queues a pass on the same worker and blocks the loop until it is done, as
   a refresh of the frame always has. A pass the task finishes after it, with
-  an older frame, is dropped.
+  an older frame, is dropped. A decision loop doesn't refresh: it reads the
+  latest Observation, or awaits `fresh_observation` for one captured after
+  the call, without blocking the loop (#721).
 - **A failed position read is only carried.** `perceive` puts why it failed in
   the Observation (`position_failure`). Reading `POSITION` raises it on the
   loop, into `MinimapRecovery`, as a failed read always has.

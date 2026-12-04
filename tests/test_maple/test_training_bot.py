@@ -401,6 +401,10 @@ def test_training_bot_starts_on_the_new_readers_and_every_reader_reads(
         ):
             await dms[kind]._decide()  # pyright: ignore[reportPrivateUsage]
 
+    # A newer Observation, as the perception task publishes each pass: the
+    # checks read the latest one (#721), and the quick slots settle on two
+    # frames 3 s apart.
+    data.refresh(FRAME)
     asyncio.run(decide_once())
     rebuff = dms[SoloRebuff]
     assert isinstance(rebuff, SoloRebuff)
