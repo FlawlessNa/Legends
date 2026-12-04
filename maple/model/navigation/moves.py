@@ -98,6 +98,18 @@ class Move:
     end_on: Surface
     duration: float
 
+    @property
+    def tops_out(self) -> bool:
+        """
+        Whether it climbs up off a rope's or ladder's top onto the Platform
+        there: the move a climb must finish before a walk can start (#722).
+        """
+        return (
+            self.kind is MoveKind.CLIMB
+            and self.direction is Direction.UP
+            and isinstance(self.end_on, Platform)
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class Path:
