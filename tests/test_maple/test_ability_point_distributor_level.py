@@ -29,7 +29,7 @@ from maple.decision_makers.providers import (
 )
 from maple.screen.status_bar import StatusBar
 
-from .serving import Proxies, serve
+from .serving import Proxies, override, serve
 
 FRAME = Frame(np.zeros((4, 4, 3), np.uint8), (4, 4), 0.0, True, True)
 
@@ -206,3 +206,46 @@ def test_no_ap_to_distribute_pauses_nothing(
     assert h.distributed == []
     assert h.opened == 2
     assert "decision.paused" not in h.emitted
+
+
+# --- the clicks' validation reads the menu again (#718) ------------------------------
+
+
+#: Each check `_Validation` made of its validator.
+VALIDATED: list[bool] = []
+
+
+class _Validation:
+    """`ActionWithValidation`, run as one check of its validator after the clicks."""
+
+    def __init__(
+        self, pipe: object, validator: Callable[[], bool], *_: object, **__: object
+    ) -> None:
+        self.validator = validator
+
+    def execute_blocking(self, request: object) -> None:
+        VALIDATED.append(self.validator())
+
+
+def test_the_clicks_are_validated_on_the_ap_read_again(
+    harness,  # noqa: ANN001
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    While the clicks block the loop, no Observation is published, so the
+    validator reads `AVAILABLE_AP` again (a frame captured then), not the
+    latest frame: the points the menu shows after the clicks are none.
+    """
+    h = harness([read(10)])
+    menu = h.data.read(ABILITY_MENU)
+    menu.stat_mapper = {"STR": "STR"}
+    menu.get_abs_box.return_value.center = (100, 100)
+    menu.get_available_ap.return_value = 5  # the frame from before the clicks
+    shown = iter([0])
+    override(h.data, AVAILABLE_AP, update_function=lambda: next(shown))
+    VALIDATED.clear()
+    monkeypatch.setattr(module, "ActionWithValidation", _Validation)
+
+    AbilityPointDistributor._distribute_ap(h.distributor, 5)  # pyright: ignore[reportPrivateUsage]
+
+    assert VALIDATED == [True]
