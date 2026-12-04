@@ -1,5 +1,6 @@
 """
-Movement-and-combat report: where a Session's real-time loop spends its time (#699).
+Movement-and-combat report: where a Session's real-time loop spends its time
+(#699), and each of the epic's verification numbers next to its target (#711).
 
 Offline. It reads a recorded Session's ``telemetry.jsonl`` only: no recording
 and no frame is opened, nothing is sent to the game, and no name is printed (an
@@ -7,7 +8,28 @@ Action's identifier is printed without the IGN in its parentheses).
 
     python -m toolkit.movement_combat_report logs/<session dir>
 
-It prints, from the records the Session holds:
+**Verification** comes first: each number, then its target from `TARGETS` (spec
+#705 § "Decisions") and whether the run meets it:
+
+* **the reaction**: a cast's first attack ``key.down`` ``t`` minus the
+  ``frame_at`` of the ``combat.in_reach`` its ``combat.mobs_hit`` names, paired
+  by Correlation ID; **time from sight to cast**, the same from
+  ``combat.in_sight``;
+* **the Observation gap** p90, from ``perception.rate``'s ``gaps_ms`` lists
+  (any other field of it is ignored);
+* **replans by reason** (``pilot.replanned``);
+* **the share of time** whose Target is for ``mobs`` or that a cast fills,
+  versus ``look_around`` (``destination.target``'s ``why``, each until the
+  next);
+* **standing walks**: a ``pilot.keys`` asking for a direction key while within
+  ``ARRIVAL`` of its spot;
+* **reversals**: a horizontal key replaced by the opposite within
+  ``REVERSAL_WINDOW`` of its ``key.up``, neither a cast's nor with a cast in
+  between, per 100 replans;
+* **dropped Pilot Actions**: ``action.blocked`` with a ``Pilot`` identifier;
+* **loop lag**: the p90 of ``engine.loop_lag``'s per-second worst.
+
+Then the detail, which older Sessions hold too:
 
 * **plans** (``movement.plan_started``): how many, the gap between two starts,
   and what came just before each one: the previous plan's Action completed, was
@@ -19,15 +41,16 @@ It prints, from the records the Session holds:
   still press a direction key;
 * **direction keys** (``key.down``/``key.up`` of ``DIRECTION_KEYS``): each hold,
   and each gap with no direction key down;
-* **per DecisionMaker** (``decision.cycle``): its decisions' time and how many
-  sent an Action; the Engines' **loop lag** (``engine.loop_lag``); and the
-  **detection passes** (``detection.pass``) per model;
+* **per DecisionMaker**: its decisions' time and how many sent an Action, from
+  ``decision.cycles`` (#711), or from every ``decision.cycle`` before it; the
+  Engines' **loop lag** (``engine.loop_lag``); and the **detection passes**
+  (``detection.pass``) per model;
 * **reaction per cast**: the attack's ``key.down`` ``t`` minus the frame its
   decision decided on (``combat.mobs_hit``'s ``frame_at``): the least time a
-  mob was in reach before the attack; and minus the frame of the last
-  ``combat.looked`` before it, which found nothing to cast at: the most.
+  mob was in reach before the attack; and, before #711, minus the frame of the
+  last ``combat.looked`` before it, which found nothing to cast at: the most.
 
-**An older Session** has only some of these records: a section whose records
+**An older Session** has only some of these records: a number whose records
 are missing says so, and a record missing a field is left out of the numbers
 that need it, never a crash. Before #699, ``movement.plan_started``'s start was
 the position read when the plan was sent, not the one its Path was planned
@@ -58,8 +81,10 @@ from botting.telemetry_events import (
     ACTION_BLOCKED,
     ACTION_CANCELS_OTHER,
     ACTION_FINISHED,
+    ACTION_SCHEDULED,
     ACTION_SELF_CANCELLED,
     DECISION_CYCLE,
+    DECISION_CYCLES,
     DETECTION_PASS,
     ENGINE_LOOP_LAG,
     KEY_DOWN,
@@ -67,18 +92,66 @@ from botting.telemetry_events import (
 )
 from maple.decision_makers.providers.sources.hunting_area import HuntingAreaSource
 from maple.telemetry_events import (
+    COMBAT_IN_REACH,
+    COMBAT_IN_SIGHT,
     COMBAT_LOOKED,
     COMBAT_MOBS_HIT,
+    DESTINATION_TARGET,
     MOVEMENT_PLAN_STARTED,
+    PERCEPTION_RATE,
+    PILOT_KEYS,
+    PILOT_REPLANNED,
 )
 
 #: The keys that walk or climb the character.
 DIRECTION_KEYS: Final = frozenset({"left", "right", "up", "down"})
+#: The keys that walk it one way or the other.
+HORIZONTAL_KEYS: Final = frozenset({"left", "right"})
 #: Virtual px within which a plan's start counts as standing at its target:
 #: the Hunting Area's arrival.
 ARRIVAL: Final = HuntingAreaSource.ARRIVAL
-#: Seconds within which two plans whose first walks go opposite ways reverse.
+#: Seconds within which two plans whose first walks go opposite ways reverse,
+#: and within which a horizontal key replaced by the opposite one reverses.
 REVERSAL_WINDOW: Final = 1.0
+
+
+@dataclass(frozen=True)
+class Bound:
+    """A target: each named number at most its limit."""
+
+    name: str
+    limits: Mapping[str, float]
+
+    def met(self, measured: Mapping[str, float]) -> bool:
+        return all(
+            stat in measured and measured[stat] <= limit
+            for stat, limit in self.limits.items()
+        )
+
+    def __str__(self) -> str:
+        limits = ", ".join(
+            f"{stat} <= {limit:g}" for stat, limit in self.limits.items()
+        )
+        return f"{self.name} {limits}"
+
+
+#: Each verification number's target (spec #705 § "Decisions"), its bounds in
+#: order: the first one the run meets is its verdict. None for a number that
+#: is only reported.
+TARGETS: Final[Mapping[str, tuple[Bound, ...]]] = {
+    "reaction": (
+        Bound("stretch", {"median": 150, "p90": 250}),
+        Bound("fallback", {"median": 200, "p90": 300}),
+    ),
+    "sight to cast": (),
+    "observation gap": (Bound("target", {"p90": 150}),),
+    "replans": (),
+    "share of time": (),
+    "standing walks": (Bound("target", {"count": 0}),),
+    "reversals": (Bound("target", {"per 100 replans": 5}),),
+    "dropped Pilot Actions": (Bound("target", {"count": 0}),),
+    "loop lag": (Bound("target", {"p90": 50}),),
+}
 
 #: An IGN, in an identifier such as ``Pilot(<ign>) cast``.
 _IGN = re.compile(r"\([^)]*\)")
@@ -262,11 +335,337 @@ def report(session: Session) -> list[str]:
     """The report's lines, for `session`."""
     index = _Index(session.records)
     lines = [f"Session {session.path.parent.name}: {len(session.records)} records"]
+    lines += _verification(index)
     lines += _plans(index)
     lines += _keys(index)
     lines += _cycles(index)
     lines += _reaction(index)
     return lines
+
+
+# --- verification (#711) ------------------------------------------------------------
+
+
+def verdict(measure: str, measured: Mapping[str, float] | None) -> str:
+    """
+    `measure`'s target, from `TARGETS`, and whether `measured` meets it: the
+    first bound met, or none. None for a number the Session does not hold.
+    """
+    bounds = TARGETS[measure]
+    if not bounds:
+        return "target: reported"
+    target = "; ".join(str(b) for b in bounds)
+    if measured is None:
+        return f"target: {target} -> not measured"
+    met = next((b.name for b in bounds if b.met(measured)), None)
+    if met is None:
+        return f"target: {target} -> misses {'all' if len(bounds) > 1 else 'it'}"
+    return f"target: {target} -> meets {met if len(bounds) > 1 else 'it'}"
+
+
+def _verification(index: _Index) -> list[str]:
+    lines = ["", "Verification (each number, then its target; spec #705):"]
+    for section in (
+        _reaction_to_cast,
+        _observation_gap,
+        _replans,
+        _share,
+        _standing_walks,
+        _reversals,
+        _dropped,
+        _loop_lag,
+    ):
+        lines += [f"  {line}" for line in section(index)]
+    return lines
+
+
+def _cast_ids(index: _Index) -> set[str]:
+    """The casts' own Correlation IDs: their key records carry them."""
+    return {
+        r.correlation_id
+        for r in index.by_type[COMBAT_MOBS_HIT]
+        if r.correlation_id is not None
+    }
+
+
+def _from_start(index: _Index, start_type: str, field: str) -> tuple[list[float], int]:
+    """
+    For each cast whose ``combat.mobs_hit`` names a `start_type` record (its
+    `field`): its attack key's ``t`` minus that record's ``frame_at``, in ms;
+    with how many `start_type` records there are.
+    """
+    starts = {
+        r.correlation_id: f
+        for r in index.by_type[start_type]
+        if r.correlation_id is not None
+        and (f := _number(r.payload, "frame_at")) is not None
+    }
+    found: list[float] = []
+    for hit in index.by_type[COMBAT_MOBS_HIT]:
+        start = starts.get(hit.payload.get(field))
+        key = _attack_key(index, hit)
+        if start is not None and key is not None:
+            found.append((float(key.payload["t"]) - start) * 1000)
+    return found, len(index.by_type[start_type])
+
+
+def _reaction_to_cast(index: _Index) -> list[str]:
+    lines: list[str] = []
+    for measure, start_type, field, title in (
+        ("reaction", COMBAT_IN_REACH, "in_reach", "Reaction (combat.in_reach"),
+        (
+            "sight to cast",
+            COMBAT_IN_SIGHT,
+            "in_sight",
+            "Sight to cast (combat.in_sight",
+        ),
+    ):
+        found, starts = _from_start(index, start_type, field)
+        head = f"{title} -> the cast's attack key.down):"
+        if not starts:
+            lines += [f"{head} no {start_type} records", f"  {verdict(measure, None)}"]
+            continue
+        measured = (
+            {"median": percentile(found, 50), "p90": percentile(found, 90)}
+            if found
+            else None
+        )
+        lines.append(
+            f"{head} {len(found)} of {starts} runs led to a cast; "
+            f"{spread(found, 50, 90, 100)}"
+        )
+        lines.append(f"  {verdict(measure, measured)}")
+    return lines
+
+
+def _observation_gap(index: _Index) -> list[str]:
+    head = "Observation gap (perception.rate gaps_ms):"
+    found: list[float] = []
+    for record in index.by_type[PERCEPTION_RATE]:
+        each = record.payload.get("gaps_ms")
+        if isinstance(each, list):
+            found += [
+                float(g)
+                for g in each
+                if isinstance(g, int | float) and not isinstance(g, bool)
+            ]
+    if not found:
+        return [f"{head} no gaps recorded", f"  {verdict('observation gap', None)}"]
+    seconds = len(index.by_type[PERCEPTION_RATE])
+    return [
+        f"{head} {len(found)} gaps over {seconds} s; {spread(found, 50, 90, 100)}",
+        f"  {verdict('observation gap', {'p90': percentile(found, 90)})}",
+    ]
+
+
+def _replan_count(index: _Index) -> tuple[int, str]:
+    """How many replans, and from what: ``pilot.replanned``, or before #709 the
+    plans."""
+    if index.by_type[PILOT_REPLANNED]:
+        return len(index.by_type[PILOT_REPLANNED]), PILOT_REPLANNED
+    return len(index.by_type[MOVEMENT_PLAN_STARTED]), MOVEMENT_PLAN_STARTED
+
+
+def _replans(index: _Index) -> list[str]:
+    reasons = Counter(
+        str(r.payload.get("reason")) for r in index.by_type[PILOT_REPLANNED]
+    )
+    head = f"Replans by reason ({PILOT_REPLANNED}):"
+    if not reasons:
+        return [f"{head} no {PILOT_REPLANNED} records", f"  {verdict('replans', None)}"]
+    each = ", ".join(f"{reason} {n}" for reason, n in reasons.most_common())
+    return [f"{head} {reasons.total()}: {each}", f"  {verdict('replans', None)}"]
+
+
+def _cast_spans(index: _Index, clock: str) -> list[tuple[float, float]]:
+    """Each cast's keys, from its first down to its last up, merged: on the
+    records' ``t`` (Session seconds) for `clock` ``"session"``, else on the
+    keys' own ``t``."""
+    by_cast: dict[str, list[float]] = defaultdict(list)
+    casts = _cast_ids(index)
+    for record in (*index.by_type[KEY_DOWN], *index.by_type[KEY_UP]):
+        if record.correlation_id not in casts:
+            continue
+        at = record.t if clock == "session" else _number(record.payload, "t")
+        if at is not None:
+            by_cast[record.correlation_id or ""].append(at)
+    spans = sorted((min(ts), max(ts)) for ts in by_cast.values())
+    merged: list[tuple[float, float]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _overlap(start: float, end: float, spans: Sequence[tuple[float, float]]) -> float:
+    return sum(max(0.0, min(end, b) - max(start, a)) for a, b in spans)
+
+
+def _share(index: _Index) -> list[str]:
+    head = (
+        "Share of time going to mobs or casting, vs look_around (destination.target):"
+    )
+    targets = index.by_type[DESTINATION_TARGET]
+    if not targets:
+        return [
+            f"{head} no {DESTINATION_TARGET} records",
+            f"  {verdict('share of time', None)}",
+        ]
+    end = index.records[-1].t
+    casts = _cast_spans(index, "session")
+    mobs = look_around = 0.0
+    for target, after in zip(targets, [*targets[1:], None], strict=True):
+        until = end if after is None else after.t
+        span = max(0.0, until - target.t)
+        casting = _overlap(target.t, until, casts)
+        why = target.payload.get("why")
+        if why == "mobs":
+            mobs += span
+        else:
+            mobs += casting
+            if why == "look_around":
+                look_around += span - casting
+    total = end - targets[0].t
+    if total <= 0:
+        return [
+            f"{head} no time after the first Target",
+            f"  {verdict('share of time', None)}",
+        ]
+    other = total - mobs - look_around
+    return [
+        (
+            f"{head} over {total:.0f} s: mobs or casting {mobs / total:.0%}, "
+            f"look_around {look_around / total:.0%}, other {other / total:.0%}"
+        ),
+        f"  {verdict('share of time', None)}",
+    ]
+
+
+def _standing_walks(index: _Index) -> list[str]:
+    head = f"Standing walks (a direction key asked within {ARRIVAL:g} px of the spot, {PILOT_KEYS}):"
+    asked = [
+        r.payload
+        for r in index.by_type[PILOT_KEYS]
+        if isinstance(keys := r.payload.get("keys"), list)
+        and DIRECTION_KEYS.intersection(k for k in keys if isinstance(k, str))
+    ]
+    if not index.by_type[PILOT_KEYS]:
+        return [
+            f"{head} no {PILOT_KEYS} records (the plans' count is below)",
+            f"  {verdict('standing walks', None)}",
+        ]
+    standing = sum(
+        1
+        for payload in asked
+        if (here := _pair(payload.get("position"))) is not None
+        and (spot := _pair(payload.get("spot"))) is not None
+        and math.dist(here, spot) <= ARRIVAL
+    )
+    return [
+        f"{head} {standing} of {len(asked)} asking for one",
+        f"  {verdict('standing walks', {'count': standing})}",
+    ]
+
+
+def _pair(value: object) -> tuple[float, float] | None:
+    if not isinstance(value, list) or len(value) != 2:
+        return None
+    x, y = value
+    if any(isinstance(v, bool) or not isinstance(v, int | float) for v in (x, y)):
+        return None
+    return float(x), float(y)
+
+
+def reversals(index: _Index) -> int:
+    """
+    Horizontal keys replaced by the opposite one within `REVERSAL_WINDOW` of
+    their ``key.up``, per client, on the keys' ``t``: neither a cast's own key,
+    nor with a cast in between.
+    """
+    casts = _cast_ids(index)
+    walks = holds(
+        (r for r in index.records if r.correlation_id not in casts), HORIZONTAL_KEYS
+    )
+    spans = _cast_spans(index, "keys")
+    by_handle: dict[object, list[Hold]] = defaultdict(list)
+    for hold in walks:
+        by_handle[hold.handle].append(hold)
+    found = 0
+    for each in by_handle.values():
+        each.sort(key=lambda h: h.down)
+        for before, after in pairwise(each):
+            if (
+                after.key != before.key
+                and after.down - before.up < REVERSAL_WINDOW
+                and not any(
+                    before.up <= a
+                    and b <= after.down
+                    or a <= after.down
+                    and before.up <= b
+                    for a, b in spans
+                )
+            ):
+                found += 1
+    return found
+
+
+def _reversals(index: _Index) -> list[str]:
+    replans, source = _replan_count(index)
+    head = (
+        f"Reversals (a horizontal key replaced by the opposite within "
+        f"{REVERSAL_WINDOW:g} s, outside casts):"
+    )
+    count = reversals(index)
+    if not replans:
+        return [f"{head} {count}, no replans", f"  {verdict('reversals', None)}"]
+    rate = count * 100 / replans
+    return [
+        f"{head} {count} over {replans} replans ({source}): {rate:.1f} per 100",
+        f"  {verdict('reversals', {'per 100 replans': rate})}",
+    ]
+
+
+def _dropped(index: _Index) -> list[str]:
+    head = "Dropped Pilot Actions (action.blocked):"
+    blocked = Counter(
+        nameless(str(r.payload.get("identifier")))
+        for r in index.by_type[ACTION_BLOCKED]
+    )
+    pilot = {k: n for k, n in blocked.items() if k.startswith("Pilot")}
+    scheduled = sum(
+        1
+        for r in index.by_type[ACTION_SCHEDULED]
+        if str(r.payload.get("identifier")).startswith("Pilot")
+    )
+    if not pilot and not scheduled:
+        each = ", ".join(f"{k} {n}" for k, n in blocked.most_common()) or "none"
+        return [
+            f"{head} no Pilot Action recorded; every Action blocked: {each}",
+            f"  {verdict('dropped Pilot Actions', None)}",
+        ]
+    count = sum(pilot.values())
+    each = ", ".join(f"{k} {n}" for k, n in sorted(pilot.items()))
+    return [
+        f"{head} {count} of {scheduled + count} sent" + (f" ({each})" if each else ""),
+        f"  {verdict('dropped Pilot Actions', {'count': count})}",
+    ]
+
+
+def _loop_lag(index: _Index) -> list[str]:
+    head = "Loop lag (engine.loop_lag, each second's worst wait):"
+    worst = [
+        m
+        for r in index.by_type[ENGINE_LOOP_LAG]
+        if (m := _number(r.payload, "max_ms")) is not None
+    ]
+    if not worst:
+        return [f"{head} no engine.loop_lag records", f"  {verdict('loop lag', None)}"]
+    return [
+        f"{head} {len(worst)} s; {spread(worst, 50, 90, 100)}",
+        f"  {verdict('loop lag', {'p90': percentile(worst, 90)})}",
+    ]
 
 
 def _plans(index: _Index) -> list[str]:
@@ -346,7 +745,8 @@ def _keys(index: _Index) -> list[str]:
 
 
 def _cycles(index: _Index) -> list[str]:
-    lines = ["", "Per DecisionMaker (decision.cycle):"]
+    lines = _windows(index) if index.by_type[DECISION_CYCLES] else []
+    lines += ["", "Per DecisionMaker (decision.cycle):"]
     cycles: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for record in index.by_type[DECISION_CYCLE]:
         cycles[str(record.payload.get("decision_maker"))].append(record.payload)
@@ -391,6 +791,25 @@ def _cycles(index: _Index) -> list[str]:
         lines.append(
             f"  {model}: {len(payloads)} passes, {hits} cache hits; "
             f"run {spread(runs, 50, 90)}"
+        )
+    return lines
+
+
+def _windows(index: _Index) -> list[str]:
+    """Since #711: each second's ``decision.cycles``."""
+    lines = ["", "Per DecisionMaker (decision.cycles):"]
+    windows: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for record in index.by_type[DECISION_CYCLES]:
+        windows[str(record.payload.get("decision_maker"))].append(record.payload)
+    for name, payloads in sorted(windows.items()):
+        cycles = sum(
+            int(n) for p in payloads if (n := _number(p, "cycles")) is not None
+        )
+        sent = sum(int(n) for p in payloads if (n := _number(p, "sent")) is not None)
+        maxes = [m for p in payloads if (m := _number(p, "max_ms")) is not None]
+        lines.append(
+            f"  {name}: {len(payloads)} s, {cycles} cycles, {sent} sent an Action; "
+            f"maxes {spread(maxes, 90, 100)}"
         )
     return lines
 

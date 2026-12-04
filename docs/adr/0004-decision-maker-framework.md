@@ -263,6 +263,7 @@ Part of the same amendment as the section above, for moving and hitting only; th
 - **`StateSnapshot` observes** (#443): `observes = (POSITION, DESTINATION, ON_SCREEN_POSITION, WORLD_MAP)` and `peek`, so it causes no Provider to be built, and records null for a key whose Provider the Bot does not build, as it did for an attribute nobody had made.
 - **A takeover that gives up stops for the user before it lets go.**
   `CheckMobsStillSpawn`, when mobs never come back, takes a user-held Pause on the classes the legacy disable left stopped, mob hitting included, before its own Pause on mob hitting and its Claim are released; the release then changes nothing until Discord `RESUME`.
+  _Superseded by #710_ ("Whatever idles the character claims `DESTINATION`, and never pauses the Pilot", above): the failsafe holds no Pause on mob hitting any more, only its Claim.
 
 ### Pausing, crashing and takeovers
 

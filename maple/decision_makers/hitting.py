@@ -1,8 +1,8 @@
 """
 How the Pilot hits (#710, spec #705 § "3 · Decision", step 3): which attack an
 Observation offers, what it records about the mobs it sees, and the cast it
-sends. MobsHitting's logic, folded into the Pilot as a part of it, as
-`MovementRecovery` is.
+sends: the logic of the DecisionMaker that hit mobs before #710, folded into
+the Pilot as a part of it, as `MovementRecovery` is.
 
 **An Observation offers an attack** when the first of the profile's `attacks`
 with at least its `min_mobs` in reach on a side fires (`attack_choice.choose`),
@@ -13,8 +13,10 @@ area), and the character is neither on a rope nor in the air. A profile with no
 **Each look records** when an attack first became possible (`combat.in_reach`)
 and when a mob was first on screen (`combat.in_sight`), after a look without,
 and the cast it leads to names both (`combat.mobs_hit`, with its frame's
-`frame_at`), so a run measures the reaction. A look that casts nothing is
-`combat.looked`, with `combat.partial_reach` at most once a second.
+`frame_at`), so a run measures the reaction. A look that casts nothing records
+`combat.partial_reach`, at most once a second. The Pilot looks at every
+Observation, its own move or cast in flight and the client held included, so a
+run of reach starts on the first Observation that shows it (#711).
 
 **The cast** is `cast_skill_compiler`, compiled at dispatch, capped at twice the
 skill's cast time plus a second (`send_cast`). Its facing tap reads the facing
@@ -43,13 +45,11 @@ from maple.screen.position.camera import play_area_size
 from maple.telemetry_events import (
     COMBAT_IN_REACH,
     COMBAT_IN_SIGHT,
-    COMBAT_LOOKED,
     COMBAT_MOBS_HIT,
     COMBAT_PARTIAL_REACH,
     FeetAnchor,
     InReachPayload,
     InSightPayload,
-    LookedPayload,
     MobOffset,
     MobsHitPayload,
     PartialReachPayload,
@@ -147,11 +147,6 @@ class Hitting:
             assert choice is not None, "a run of reach starts with a choice"
             self._dm.emit(COMBAT_IN_REACH, _reach(choice, where, observation))
         if choice is None:
-            looked: LookedPayload = {
-                "frame_at": observation.captured_at,
-                "mobs": len(mobs),
-            }
-            self._dm.emit(COMBAT_LOOKED, looked)
             self._report_partial(mobs, where, observation.frame.origin)
             return None
         return Offer(choice, where, observation.captured_at)

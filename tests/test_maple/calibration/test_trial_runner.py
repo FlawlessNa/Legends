@@ -162,6 +162,7 @@ def harness() -> _Harness:
     self.lock = threading.Lock()
     self.correlation_id = "cid-0"
     self._cycles = {}
+    self._cycle_window = None
     self._logger_name = __name__
     self.schedule = _schedule(entry)
     self._writer = writer

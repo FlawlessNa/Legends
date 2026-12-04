@@ -10,6 +10,7 @@
     "DATA_RELEASED": "data.released",
     "DECISION_CRASHED": "decision.crashed",
     "DECISION_CYCLE": "decision.cycle",
+    "DECISION_CYCLES": "decision.cycles",
     "DECISION_DISABLED": "decision.disabled",
     "DECISION_ENABLED": "decision.enabled",
     "DECISION_PAUSED": "decision.paused",

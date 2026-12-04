@@ -38,6 +38,7 @@ class _Maker(DecisionMaker):
         maker._throttle = throttle
         maker.correlation_id = None
         maker._cycles = {}
+        maker._cycle_window = None
         maker.emit = lambda *args, **kwargs: None  # type: ignore[method-assign]
         return maker
 
