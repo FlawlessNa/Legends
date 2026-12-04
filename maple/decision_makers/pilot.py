@@ -19,7 +19,9 @@ on that Observation, in this order:
 3. **An attack is ready** on this Observation, and the character is neither on
    a rope nor in the air (`Hitting.look`): it sends the cast at once, through
    its Turn Gate, preempting its own hold (D2). An attack never cuts an atomic
-   move: the move is in flight, and step 1 waits for it.
+   move: the move is in flight, and step 1 waits for it. It looks at every
+   Observation before step 1, so the reaction is measured from the first one
+   that offers an attack, even when steps 1 or 2 make the cast wait (#711).
 4. **At the target's spot** (within `ARRIVAL` of its x, on its Platform): it
    asks for no direction key. There is no facing tap while it stands: the last
    walk to the spot ends facing the Target's mobs instead (`_arrival_keys`).
@@ -101,7 +103,7 @@ from maple.telemetry_events import (
     plan_started_payload,
 )
 
-from .hitting import Hitting
+from .hitting import Hitting, Offer
 from .perception import Observation
 from .providers import (
     ATTACKS,
@@ -286,6 +288,10 @@ class Pilot(DecisionMaker):
         if reading.value is not None:
             decision.here = (float(reading.value.x), float(reading.value.y))
             decision.platform = self._world_map().platform_at(decision.here)
+        # Every Observation is looked at, before anything can make the decision
+        # wait, so a run of reach starts on the first one that shows it (#711).
+        free = not (observation.on_rope or observation.airborne)
+        decision.offer = self._hitting.look(observation, free=free)
 
         if self._in_flight is not None:
             if not self._flight_ended():
@@ -428,9 +434,7 @@ class Pilot(DecisionMaker):
         Cast the attack this Observation offers, if any, through the gate:
         it preempts the hold (D2). Whether it sent one.
         """
-        observation = decision.observation
-        free = not (observation.on_rope or observation.airborne)
-        offer = self._hitting.look(observation, free=free)
+        observation, offer = decision.observation, decision.offer
         if offer is None or not self.gate.try_enter():
             return False
         procedure, args = self._hitting.hit(
@@ -694,6 +698,8 @@ class _Decision:
     reading: Reading[VirtualPosition]
     #: The client state Main published, read once per decision.
     state: ClientState
+    #: The attack the Observation offers (`Hitting.look`); None for none.
+    offer: Offer | None = None
     here: Point | None = None
     platform: Platform | None = None
     target: Target | None = None

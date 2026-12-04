@@ -63,6 +63,8 @@ from maple.model.world import WorldMap
 from maple.movement_recovery import Reaction, Rung, Symptom
 from maple.screen.position import PositionSource, VirtualPosition
 from maple.telemetry_events import (
+    COMBAT_IN_REACH,
+    COMBAT_MOBS_HIT,
     MOVEMENT_PLAN_STARTED,
     PILOT_KEYS,
     PILOT_REPLANNED,
@@ -826,6 +828,42 @@ def test_an_atomic_move_in_flight_holds_the_cast_until_its_callback(
     h.end_move()
     (cast,) = h.decide((250.0, 0.0), mobs=IN_REACH)
     assert cast.identifier == CAST
+
+
+def test_the_reach_starts_on_the_first_observation_while_a_move_is_in_flight() -> None:
+    """
+    #711 (review of #724): it looks before it waits for its move, so
+    `combat.in_reach` is the Observation that first offered the attack, not
+    the one it could cast on, and the reaction counts the wait.
+    """
+    h = _jumper()
+    h.arm()
+    h.decide()
+    h.decide((240.0, 0.0), mobs=IN_REACH)
+    first_offer = h.at
+
+    h.end_move()
+    (cast,) = h.decide((250.0, 0.0), mobs=IN_REACH)
+
+    assert cast.identifier == CAST
+    assert [p["frame_at"] for p in h.of(COMBAT_IN_REACH)] == [first_offer]
+    [hit] = h.of(COMBAT_MOBS_HIT)
+    assert hit["frame_at"] > first_offer
+    assert hit["in_reach"] is not None, "the cast names that run"
+
+
+def test_the_reach_starts_on_the_first_observation_while_the_client_is_held() -> None:
+    h = _pilot()
+    h.arm()
+    h.decide()
+    h.hold_client(priorities.HITTING + 1)
+    assert h.decide((60.0, 0.0), mobs=IN_REACH) == []
+    first_offer = h.at
+
+    h.hold_client(None)
+    assert len(_casts(h.decide((60.0, 0.0), mobs=IN_REACH))) == 1
+
+    assert [p["frame_at"] for p in h.of(COMBAT_IN_REACH)] == [first_offer]
 
 
 def test_on_a_rope_or_in_the_air_it_does_not_cast() -> None:

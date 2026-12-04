@@ -88,10 +88,10 @@ COMBAT_MOBS_HIT: Final = "combat.mobs_hit"
 #: attack's swings but not their overlap, its reach: the mob may have been hit,
 #: and wasn't counted (spec #631 D12). At most once a second (#638).
 COMBAT_PARTIAL_REACH: Final = "combat.partial_reach"
-#: A decision detected the mobs on its frame and cast nothing: how many it found
-#: (none included), and when the frame was captured (#699). With
-#: ``combat.mobs_hit``'s ``frame_at``, it bounds how long a mob was in reach
-#: before its attack.
+#: retired: never emitted since #711 (``combat.in_reach`` and
+#: ``combat.in_sight`` measure what it bounded). It was a decision that detected
+#: the mobs on its frame and cast nothing: how many it found (none included),
+#: and when the frame was captured (#699).
 COMBAT_LOOKED: Final = "combat.looked"
 #: The first Observation a decision looked at with an attack it could choose,
 #: after one without (#706): the start of a run of them. It carries the
@@ -369,7 +369,10 @@ class InSightPayload(TypedDict):
 
 
 class LookedPayload(TypedDict):
-    """``combat.looked``: when the frame was captured, and how many mobs it held."""
+    """
+    ``combat.looked`` (retired since #711): when the frame was captured, and how
+    many mobs it held. Kept so older Sessions' records still have their shape.
+    """
 
     #: The frame's ``captured_at`` (``time.monotonic()``, seconds).
     frame_at: float

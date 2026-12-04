@@ -632,34 +632,18 @@ def test_a_decision_that_casts_reports_no_partial_reach(mocker: MockerFixture) -
     assert not hitting.emitted(COMBAT_PARTIAL_REACH)
 
 
-def test_a_decision_that_casts_nothing_records_what_it_looked_at(
-    mocker: MockerFixture,
+@pytest.mark.parametrize(
+    "mobs", [[left_mob(100, 200), (0, 0, 10, 10)], []], ids=["out of reach", "none"]
+)
+def test_a_decision_that_casts_nothing_records_no_look(
+    mocker: MockerFixture, mobs: list[tuple[int, int, int, int]]
 ) -> None:
-    """`combat.looked` (#699): the frame's capture time, and every mob found."""
-    hitting = _Hitting(mocker, mobs=[left_mob(100, 200), (0, 0, 10, 10)])
+    """`combat.looked` is retired (#711): one per decision flooded the log."""
+    hitting = _Hitting(mocker, mobs=mobs)
 
     hitting.decide()
 
     assert not hitting.sent
-    assert hitting.emitted(COMBAT_LOOKED) == [{"frame_at": FRAME_AT, "mobs": 2}]
-
-
-def test_a_decision_that_finds_no_mob_still_records_that_it_looked(
-    mocker: MockerFixture,
-) -> None:
-    hitting = _Hitting(mocker, mobs=[])
-
-    hitting.decide()
-
-    assert hitting.emitted(COMBAT_LOOKED) == [{"frame_at": FRAME_AT, "mobs": 0}]
-
-
-def test_a_decision_that_casts_records_no_look(mocker: MockerFixture) -> None:
-    hitting = _Hitting(mocker, mobs=[left_mob(340)])
-
-    hitting.decide()
-
-    assert hitting.cast_skill() == "Power Strike"
     assert not hitting.emitted(COMBAT_LOOKED)
 
 
@@ -681,7 +665,7 @@ def test_the_first_decisions_to_see_mobs_and_to_reach_them_are_named_by_the_cast
     hitting.decide("d2")
     hitting.decide("d3")
 
-    assert [i for i in hitting.ids if i[0] != COMBAT_LOOKED] == [
+    assert hitting.ids == [
         (COMBAT_IN_SIGHT, "d1"),
         (COMBAT_IN_REACH, "d2"),
         (COMBAT_MOBS_HIT, "d2"),
