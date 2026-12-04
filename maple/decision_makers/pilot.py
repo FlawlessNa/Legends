@@ -468,8 +468,9 @@ class Pilot(DecisionMaker):
         )
         self._in_flight = True
         self._desired = None
-        last = path.moves[-1]
-        self._climb = last if last.tops_out and not finish else None
+        last = path.moves[-1] if path.moves else None
+        tops_out = last is not None and last.tops_out and not finish
+        self._climb = last if tops_out else None
 
     def _unfinished_climb(self, decision: _Decision) -> Move | None:
         """
@@ -673,17 +674,13 @@ class Route:
 
     def atomic(self, move: Move) -> tuple[Move, ...]:
         """
-        The moves sent for atomic `move`: with the climb off the rope's end
-        onto the Platform that follows it, which `move` alone stops short of.
+        The moves sent for atomic `move`: a climb up with the step off the
+        rope's top onto the Platform that follows it (`Move.tops_out`), which
+        `move` alone stops short of.
         """
         moves = () if self.path is None else self.path.moves
         following = moves[self.index + 1] if self.index + 1 < len(moves) else None
-        if (
-            following is not None
-            and move.kind is MoveKind.CLIMB
-            and following.kind is MoveKind.CLIMB
-            and following.direction is move.direction
-        ):
+        if following is not None and move.kind is MoveKind.CLIMB and following.tops_out:
             return (move, following)
         return (move,)
 
