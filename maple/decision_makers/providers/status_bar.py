@@ -17,8 +17,9 @@ class StatusBarProvider(Provider):
     status bar reader.
 
     It is read once at setup, then only when a consumer refreshes it: the
-    consumer refreshes `FRAME`, then `STATUS_BAR_READING`, and reads its
-    `status` before its `value`. `FRAME` keeps its own threshold.
+    consumer refreshes it, on the latest Observation's frame or on one it
+    refreshed (`FRAME`), and reads its
+    `status` before its `value`.
     """
 
     needs = (FRAME, STATUS_BAR_READER)

@@ -16,6 +16,7 @@ from botting.screen import Frame, Status
 from game_data.catalogue import Bounds
 from maple.model.world import WorldMap
 from maple.screen.position import Camera, CameraReader
+from maple.screen.position import camera as camera_module
 from maple.screen.position.camera import (
     MIN_SHARE,
     MIN_SHARPNESS,
@@ -191,6 +192,36 @@ def test_an_upscaled_frame_reads_the_same_seeded() -> None:
 
     assert placed(reading.value) == virtual(cam), reading.detail
     assert reading.detail.startswith("scaled seeded")
+
+
+def test_a_seed_a_few_px_off_is_read_by_climbing_from_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A camera next to the seed, as between two Observations in a live run
+    (R2: 4 px at the median, #721), is read by climbing from the seed itself:
+    fewer cameras scored than the 81 of the grid around it alone. This
+    synthetic render's noise keeps its slope shorter than a map's.
+    """
+    cam = (612, 345)
+    x, y = virtual((cam[0] + 1, cam[1] - 1))
+    seed = Camera(x, y, 0.9, 3.0, (1366, 768))
+    scored: list[tuple[int, int]] = []
+    near_share = camera_module._RenderIndex._near_share  # pyright: ignore[reportPrivateUsage]
+
+    def counted(
+        self: object, bgr: object, at: tuple[int, int], *rest: object
+    ) -> object:
+        scored.append(at)
+        return near_share(self, bgr, at, *rest)  # pyright: ignore[reportArgumentType]
+
+    monkeypatch.setattr(camera_module._RenderIndex, "_near_share", counted)  # pyright: ignore[reportPrivateUsage]
+
+    reading = reader().read(upscaled(cam, (1366, 768), (1920, 1080)), seed)
+
+    assert placed(reading.value) == virtual(cam), reading.detail
+    assert reading.detail.startswith("scaled seeded:")
+    assert len(scored) < 81
 
 
 def test_an_upscaled_frame_of_another_map_is_unsure() -> None:

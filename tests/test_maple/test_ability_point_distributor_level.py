@@ -29,6 +29,7 @@ from maple.decision_makers.providers import (
 )
 from maple.screen.status_bar import StatusBar
 
+from . import serving
 from .serving import Proxies, override, serve
 
 FRAME = Frame(np.zeros((4, 4, 3), np.uint8), (4, 4), 0.0, True, True)
@@ -77,6 +78,8 @@ class Harness:
             status_bar=reader,
         )
         self.data = served.data
+        #: The client's capture, which counts its grabs.
+        self.client = served.client
         served.providers.build([StatusBarProvider])
         self.data.provide(
             ABILITY_MENU,
@@ -131,6 +134,25 @@ def test_a_higher_level_opens_the_menu_once(harness) -> None:  # noqa: ANN001
     h.menu_opened.reset_mock()
     h.decide()
     assert h.opened == 0
+
+
+def test_a_decision_reads_the_latest_frame_and_captures_nothing(
+    harness: Callable[[list[Reading[StatusBar]]], Harness],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A refresh of the frame would block the loop for a pass or two (#721): the
+    level is read on the latest Observation's frame. The stand-in's frame is
+    kept for an hour, so only a refresh would capture.
+    """
+    monkeypatch.setattr(serving, "FRAME_REFRESH", 3600.0)
+    h = harness([read(10), read(10), read(10)])
+    grabs = h.client.grabs
+
+    h.decide()
+    h.decide()
+
+    assert h.client.grabs == grabs
 
 
 def test_an_unreadable_level_is_not_a_level_up(harness) -> None:  # noqa: ANN001

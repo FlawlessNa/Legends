@@ -261,10 +261,14 @@ class AreaWatch(DecisionMaker):
     # --- Discord -----------------------------------------------------------------
 
     def _discord_request(self, message: str) -> DiscordRequest | None:
-        """The message with the whole game window, or None with Discord off."""
+        """
+        The message with the whole game window, or None with Discord off: the
+        latest Observation's frame, a gap old at most, so an alert blocks
+        nothing (#721).
+        """
         if not self._discord:
             return None
-        return DiscordRequest(message, self.refresh(FRAME).pixels)
+        return DiscordRequest(message, self.read(FRAME).pixels)
 
     def _alert(self, message: str) -> None:
         """An Action whose whole purpose is the Discord alert; none with Discord

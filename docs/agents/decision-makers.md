@@ -110,7 +110,8 @@ A **Bot-level** Provider serves it.
 - `self.read(KEY)` returns the key's value, typed, refreshed first when its threshold has passed.
   The key must be in `reads`, or it raises `KeyNotDeclared`.
 - `self.refresh(KEY)` reads the value now, whatever its threshold: for a decision that must see the client as it is, such as a fresh `FRAME`.
-  `refresh(FRAME)` waits for an Observation of a frame captured after the call; a plain `read(FRAME)` is the latest Observation's, which perception keeps fresh by itself.
+  `refresh(FRAME)` waits for an Observation of a frame captured after the call, and blocks the loop for about two passes meanwhile; a plain `read(FRAME)` is the latest Observation's, which perception keeps fresh by itself.
+  In a decision loop, read the latest, or `await fresh_observation(self)` (declare `OBSERVATION` and `awaits = (OBSERVATION_READY,)`) when the frame must show what the decision just did (#721).
 - What is on the client (mobs, the Camera, our box, the play area, whether we are on a rope) is the Observation's: read `OBSERVATION`, never run a detection model in a DecisionMaker.
 - `self.peek(KEY)` returns the last known value without refreshing it, or None when there is none.
   The key must be in `reads` or `observes`.
@@ -300,8 +301,9 @@ What each part shows:
    Only Discord `RESUME` releases it.
 4. **`__init__` only builds; `setup()` reads.**
    `setup()` reads `WORLD_MAP` for the map's name, and refuses the start when there is no minimap reader.
-5. **What must be fresh is refreshed.**
-   Each check reads `self.refresh(FRAME)`: an Observation of a frame captured after the call, not the latest one.
+5. **What must be fresh is awaited, never refreshed.**
+   The first check reads the latest Observation's frame, a pass or two old.
+   The check after its recovery awaits `fresh_observation`: an Observation of a frame captured after the recovery, the loop running meanwhile (#721).
 6. **Its tests run on real keys** (`tests/test_maple/test_minimap_consumers.py`).
    They build the Bot-level Providers as `MapleBot.child_init` builds them, and the real perception, with a client that shows the frame the test sets, so the check runs with no game client.
 

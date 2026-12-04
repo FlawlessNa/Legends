@@ -270,6 +270,25 @@ class InGameDynamicVisuals(InGameToggleableVisuals, ABC):
         return None
 
 
+def _same_args(
+    last: tuple[np.ndarray, float] | None, image: np.ndarray, threshold: float
+) -> bool:
+    """
+    Whether `image` and `threshold` are what the last prediction was made from:
+    the same array, or one with the same pixels. Compared, never hashed: a
+    hash read every byte of the 6 MB frame on each call, a cache hit included
+    (about 3 ms, twice a pass, #721), where the same array is answered at once.
+    """
+    if last is None or last[1] != threshold:
+        return False
+    previous = last[0]
+    return previous is image or (
+        previous.shape == image.shape
+        and previous.dtype == image.dtype
+        and bool(np.array_equal(previous, image))
+    )
+
+
 class InGameDetectionVisuals(InGameBaseVisuals, ABC):
     """
     Base class for in-game objects for which a YOLO detection model may be used
@@ -278,7 +297,9 @@ class InGameDetectionVisuals(InGameBaseVisuals, ABC):
     _models: ClassVar[dict] = {}
     detection_model: YOLO | None = None
     _prediction_cache: ClassVar[dict[int, Results]] = {}
-    _arg_cache: ClassVar[dict[int, int]] = {}
+    #: What each cache id's prediction was made from: the image (kept, not
+    #: hashed) and the threshold.
+    _arg_cache: ClassVar[dict[int, tuple[np.ndarray, float] | None]] = {}
     device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
     if device == torch.device("cpu"):
         logger.warning(
@@ -301,7 +322,7 @@ class InGameDetectionVisuals(InGameBaseVisuals, ABC):
         Register a cache_id for the prediction cache.
         """
         InGameDetectionVisuals._prediction_cache[cache_id] = None  # pyright: ignore[reportArgumentType]
-        InGameDetectionVisuals._arg_cache[cache_id] = None  # pyright: ignore[reportArgumentType]
+        InGameDetectionVisuals._arg_cache[cache_id] = None
 
     @staticmethod
     def register_models(models_path: dict[str, str] | None) -> None:
@@ -405,8 +426,9 @@ class InGameDetectionVisuals(InGameBaseVisuals, ABC):
     ) -> Results:
         """`run_detection_model`, its lock held."""
         threshold = threshold or cls.DEFAULT_THRESHOLD
-        hashed_args = hash((image.tobytes(), threshold))
-        cached = InGameDetectionVisuals._arg_cache[cache_id] == hashed_args
+        cached = _same_args(
+            InGameDetectionVisuals._arg_cache[cache_id], image, threshold
+        )
         elapsed_ms: float | None = None
         if not cached:
             assert cls.detection_model is not None, (
@@ -430,7 +452,7 @@ class InGameDetectionVisuals(InGameBaseVisuals, ABC):
                 f"Expected a YOLO Results, got {type(result).__name__}."
             )
             InGameDetectionVisuals._prediction_cache[cache_id] = result
-            InGameDetectionVisuals._arg_cache[cache_id] = hashed_args
+            InGameDetectionVisuals._arg_cache[cache_id] = (image, threshold)
         detected: DetectionPassPayload = {
             "model": cls.__name__,
             "width": int(image.shape[1]),

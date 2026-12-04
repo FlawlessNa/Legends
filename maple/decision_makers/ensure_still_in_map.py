@@ -5,6 +5,7 @@ import multiprocessing.managers
 
 from botting import PARENT_LOG
 from botting.core import BotData, DecisionMaker, StartupRefused
+from botting.screen import Frame
 from maple.model.world import WorldMap
 from maple.screen.minimap import MINIMAP, MinimapState
 from maple.telemetry_events import (
@@ -15,7 +16,15 @@ from maple.telemetry_events import (
 
 from .ensure_mob_still_spawn import CheckMobsStillSpawn
 from .pilot import Pilot
-from .providers import FRAME, MINIMAP_READER, WORLD_MAP, MinimapRecovery
+from .providers import (
+    FRAME,
+    MINIMAP_READER,
+    OBSERVATION,
+    OBSERVATION_READY,
+    WORLD_MAP,
+    MinimapRecovery,
+    fresh_observation,
+)
 from .reactions import Reactions
 
 logger = logging.getLogger(f"{PARENT_LOG}.{__name__}")
@@ -48,7 +57,8 @@ class CheckStillInMap(DecisionMaker):
 
     _throttle = 3.0
     screen_readers = (MINIMAP,)
-    reads = (WORLD_MAP, *MinimapRecovery.reads, *Reactions.reads)
+    reads = (WORLD_MAP, OBSERVATION, *MinimapRecovery.reads, *Reactions.reads)
+    awaits = (OBSERVATION_READY,)
     pauses = (
         Pilot,
         "maple.decision_makers.ensure_still_in_map.CheckStillInMap",
@@ -77,7 +87,7 @@ class CheckStillInMap(DecisionMaker):
         self.map_name = map_title(self.read(WORLD_MAP))
 
     async def _decide(self) -> None:
-        still_in_map = self._perform_check()
+        still_in_map = self._perform_check(self.read(FRAME))
         if not still_in_map:
             # Reset minimap attributes and move mouse away
             checked: MapCheckPayload = {"map_name": self.map_name}
@@ -86,7 +96,9 @@ class CheckStillInMap(DecisionMaker):
                 self._recovery()
 
             # Re-try
-            if not self._perform_check():
+            # On a frame captured after the recovery, which it must show,
+            # awaited while the loop runs.
+            if not self._perform_check((await fresh_observation(self)).frame):
                 logger.critical("Confirmed Not in map. Pausing bot.")
                 self.pause_for_user(
                     Pilot,
@@ -102,14 +114,17 @@ class CheckStillInMap(DecisionMaker):
             recovered: MapCheckPayload = {"map_name": self.map_name}
             self.emit(RECOVERY_MAP_CHECK_RECOVERED, recovered)
 
-    def _perform_check(self) -> bool:
+    def _perform_check(self, frame: Frame) -> bool:
         """
-        Whether the bot is still in its map: the minimap shows the map's own
-        `miniMap` canvas when the bot's `WorldMap` is known, or, without one, the
-        minimap is shown expanded. Anything but a reading that says so counts as
-        not in the map, which the caller retries once after recovering.
+        Whether the bot is still in its map on `frame`: the minimap shows the
+        map's own `miniMap` canvas when the bot's `WorldMap` is known, or,
+        without one, the minimap is shown expanded. Anything but a reading that
+        says so counts as not in the map, which the caller retries once after
+        recovering.
+
+        The first check reads the latest Observation's frame, a pass or two
+        old: a refresh would block the loop for that long (#721).
         """
-        frame = self.refresh(FRAME)
         reader = self.read(MINIMAP_READER)
         assert reader is not None, "setup() refuses a Bot without one"
         world_map = self.read(WORLD_MAP)
