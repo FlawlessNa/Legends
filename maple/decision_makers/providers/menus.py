@@ -17,6 +17,11 @@ their own. They are not the profile's `speed_multiplier` and `jump_multiplier`:
 those stay the `BotData` statics `MapleBot.child_init` sets, for a Bot that
 builds no ability menu. `PathingProvider.physics()` takes the menu's when the
 Bot read them, the profile's when it did not.
+
+**A fresh frame.** Every key read off a window reads it on a frame captured
+then (`refresh(FRAME)`), never the latest Observation's: a key is read right
+after a key press opened or changed the window, and during assembly, or while
+an Action blocks the loop, no new Observation is published (#718).
 """
 
 from botting.core import HANDLE, Key, Provider
@@ -47,21 +52,23 @@ class AbilityMenuProvider(Provider):
         self.register(ABILITY_MENU, lambda: menu, initial_value=menu)
         self.register(
             ABILITY_MENU_DISPLAYED,
-            lambda: menu.is_displayed(self.read(HANDLE), self.read(FRAME).pixels),
+            lambda: menu.is_displayed(self.read(HANDLE), self.refresh(FRAME).pixels),
             initial_value=False,
         )
         self._display(menu, identifier, condition, ensure_displayed=True)
         self.register(
             AVAILABLE_AP,
-            lambda: menu.get_available_ap(self.read(HANDLE), self.read(FRAME).pixels),
+            lambda: menu.get_available_ap(
+                self.read(HANDLE), self.refresh(FRAME).pixels
+            ),
         )
         self.register(
             SPEED_MULTIPLIER,
-            lambda: menu.get_speed(self.read(HANDLE), self.read(FRAME).pixels),
+            lambda: menu.get_speed(self.read(HANDLE), self.refresh(FRAME).pixels),
         )
         self.register(
             JUMP_MULTIPLIER,
-            lambda: menu.get_jump(self.read(HANDLE), self.read(FRAME).pixels),
+            lambda: menu.get_jump(self.read(HANDLE), self.refresh(FRAME).pixels),
         )
         self._display(menu, identifier, condition, ensure_displayed=False)
 
@@ -138,7 +145,7 @@ class EquipmentMenuProvider(Provider):
                 f"({error}). Check that 'Equipment Menu' in keybindings.ini is "
                 "the key the client opens it with"
             ) from error
-        reading = reader.read(self.read(FRAME))
+        reading = reader.read(self.refresh(FRAME))
         display(ensure_displayed=False)
         if reading.value is None:
             raise StartupRefused(f"the weapon can't be read: {reading.detail}")
@@ -165,22 +172,22 @@ class InventoryMenuProvider(Provider):
         self.register(INVENTORY_MENU, lambda: menu, initial_value=menu)
         self.register(
             INVENTORY_MENU_DISPLAYED,
-            lambda: menu.is_displayed(self.read(HANDLE), self.read(FRAME).pixels),
+            lambda: menu.is_displayed(self.read(HANDLE), self.refresh(FRAME).pixels),
             initial_value=False,
         )
         self.register(
             INVENTORY_MENU_EXTENDED,
-            lambda: menu.is_extended(self.read(HANDLE), self.read(FRAME).pixels),
+            lambda: menu.is_extended(self.read(HANDLE), self.refresh(FRAME).pixels),
             initial_value=False,
         )
         self.register(CURRENT_MESOS, lambda: menu.get_current_mesos(self.read(HANDLE)))
         self.register(
             INVENTORY_MENU_ACTIVE_TAB,
-            lambda: menu.get_active_tab(self.read(HANDLE), self.read(FRAME).pixels),
+            lambda: menu.get_active_tab(self.read(HANDLE), self.refresh(FRAME).pixels),
         )
         self.register(
             INVENTORY_SPACE_LEFT,
-            lambda: menu.get_space_left(self.read(HANDLE), self.read(FRAME).pixels),
+            lambda: menu.get_space_left(self.read(HANDLE), self.refresh(FRAME).pixels),
             initial_value=menu.total_slots,
         )
 

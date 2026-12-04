@@ -38,15 +38,35 @@ from tests.test_maple.serving import Served, pathing, serve
 FRAME = Frame(np.zeros((4, 4, 3), np.uint8), (4, 4), 0.0, True, True)
 
 
+class _Captures:
+    """The client's captures, each with its number in its pixels."""
+
+    def __init__(self) -> None:
+        self.grabs = 0
+
+    def __call__(self) -> Frame:
+        self.grabs += 1
+        pixels = np.full((4, 4, 3), self.grabs, np.uint8)
+        return Frame(pixels, (4, 4), 0.0, True, True)
+
+
 class _Menu:
-    """An ability menu that shows its numbers only while it is open."""
+    """An ability menu that shows its numbers only while it is open, and only
+    on a frame captured after it opened."""
 
-    def __init__(self, events: list[str]) -> None:
+    def __init__(self, events: list[str], captures: _Captures) -> None:
         self.events = events
+        self.captures = captures
         self.open = False
+        #: The number of the last capture before the menu opened.
+        self.opened_after = 0
 
-    def _shown(self, what: str, value: float) -> float:
+    def _shown(self, what: str, value: float, image: object) -> float:
         assert self.open, f"{what} read with the menu closed"
+        assert isinstance(image, np.ndarray)
+        assert int(image[0, 0, 0]) > self.opened_after, (
+            f"{what} read on a frame captured before the menu opened"
+        )
         self.events.append(what)
         return value
 
@@ -54,27 +74,29 @@ class _Menu:
         return self.open
 
     def get_available_ap(self, handle: int, image: object = None) -> int:
-        return int(self._shown("ap", 5))
+        return int(self._shown("ap", 5, image))
 
     def get_speed(self, handle: int, image: object = None) -> float:
-        return self._shown("speed", 1.4)
+        return self._shown("speed", 1.4, image)
 
     def get_jump(self, handle: int, image: object = None) -> float:
-        return self._shown("jump", 1.1)
+        return self._shown("jump", 1.1, image)
 
 
 @pytest.fixture
 def served(mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
     events: list[str] = []
-    menu = _Menu(events)
+    captures = _Captures()
+    menu = _Menu(events, captures)
 
     def ensure(*, menu: _Menu, ensure_displayed: bool, **kwargs: object) -> None:
         events.append("open" if ensure_displayed else "close")
         menu.open = ensure_displayed
+        menu.opened_after = captures.grabs
 
     mocker.patch.object(module, "AbilityMenu", return_value=menu)
     mocker.patch.object(module, "ensure_ability_menu_displayed", side_effect=ensure)
-    result = serve(monkeypatch, pipe=mocker.Mock(), frames=lambda: FRAME)
+    result = serve(monkeypatch, pipe=mocker.Mock(), frames=captures)
     result.providers.build([AbilityMenuProvider])
     return result, events
 

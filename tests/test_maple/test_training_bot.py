@@ -575,18 +575,22 @@ def test_a_weapon_based_attack_reads_the_weapon_on_a_frame_from_the_perception(
     `EquipmentMenuProvider` while it sets up, which reads `FRAME`. The real
     Providers, with the window's opening and its reader stubbed: the
     Perception is set up first, the window opens and closes once, and the
-    weapon is read on its frame.
+    weapon is read on a frame the Perception captured after the window opened,
+    not on its setup's frame.
     """
     monkeypatch.setitem(SKILLS, POWER_STRIKE.name, POWER_STRIKE)
     reader = _WeaponReader()
-    window: list[bool] = []
+    #: Whether each press opened or closed it, and the captures made before it.
+    window: list[tuple[bool, int]] = []
     monkeypatch.setattr(menus_module, "load_equipment_reader", lambda: reader)
     monkeypatch.setattr(
         menus_module,
         "ensure_equipment_menu_displayed",
-        lambda *, ensure_displayed, **_: window.append(ensure_displayed),
+        lambda *, ensure_displayed, **_: window.append(
+            (ensure_displayed, source.grabs)
+        ),
     )
-    bot, _, _, _ = _start(
+    bot, source, _, _ = _start(
         monkeypatch,
         attacks=[{"skill": POWER_STRIKE.name, "min_mobs": 1}],
         catalogue=CATALOGUE,
@@ -599,8 +603,13 @@ def test_a_weapon_based_attack_reads_the_weapon_on_a_frame_from_the_perception(
     built = [type(p) for p in bot.providers]
     assert built.index(AttacksProvider) < built.index(PerceptionProvider)
     assert EquipmentMenuProvider in built
-    assert window == [True, False]
-    assert [type(frame) for frame in reader.frames] == [Frame]
+    assert [opens for opens, _ in window] == [True, False]
+    [frame] = reader.frames
+    assert isinstance(frame, Frame)
+    _, captured_before_open = window[0]
+    assert frame.captured_at > 3.0 * captured_before_open, (
+        "the weapon was read on a frame captured before the window opened"
+    )
     attacks = data.read(ATTACKS)
     assert attacks is not None
     assert [a.skill.name for a in attacks] == [POWER_STRIKE.name]
