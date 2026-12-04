@@ -1,7 +1,7 @@
 """
 Mobs on screen: where. Plain functions, which perception calls once per frame
 (`perception.perceive`, #706); every DecisionMaker takes the Observation's
-mobs. They were `MobsHittingMixin`'s methods. Which attack reaches them is
+mobs. They were the old hitting mixin's methods. Which attack reaches them is
 `attack_choice`'s.
 """
 

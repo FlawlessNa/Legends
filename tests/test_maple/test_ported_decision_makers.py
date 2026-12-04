@@ -11,7 +11,6 @@ from maple.decision_makers import (
     ChatReplies,
     CheckMobsStillSpawn,
     CheckStillInMap,
-    MobsHitting,
     MountFood,
     PetFood,
     Pilot,
@@ -23,7 +22,6 @@ from maple.decision_makers import (
 
 PORTED = (
     CheckStillInMap,
-    MobsHitting,
     SoloRebuff,
     PetFood,
     SpeedPill,

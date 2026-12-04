@@ -18,7 +18,7 @@ from maple.actions import writing
 from maple.bots import map_mobs, maple_bot
 from maple.bots.map_setting import is_auto
 from maple.bots.maple_bot import MapleBot
-from maple.decision_makers.mobs_hitting import MobsHitting
+from maple.decision_makers.pilot import Pilot
 from maple.decision_makers.providers import MOBS, CharacterProvider
 from maple.launchers.profile import ProfileError
 from maple.model.characters import Bishop
@@ -163,7 +163,7 @@ def test_a_profile_with_mobs_is_refused_naming_the_maps_spawns(mobs: object) -> 
 
 class _TrainingBot(_Bot):
     def _decision_makers(self) -> list[type[DecisionMaker]]:
-        return [MobsHitting]
+        return [Pilot]
 
 
 def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:

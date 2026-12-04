@@ -2,7 +2,7 @@
 The one rule for "in reach" (#664): a mob's box overlaps the placed reach by at
 least one **client** px on each axis, for both of its users.
 
-- `MobsHitting` places a reach on screen, in client px (`choose`).
+- The Pilot's hitting places a reach on screen, in client px (`choose`).
 - The Hunting Area rotation places it at a spot of the map, in virtual px, and
   converts the one client px with the frame's scale (`reaches`).
 
@@ -41,11 +41,11 @@ def fractional(*edges: float) -> ClientBox:
 
 
 def hit(mob: ClientBox) -> bool:
-    """Whether `MobsHitting` would cast at the one mob on the frame."""
+    """Whether the Pilot would cast at the one mob on the frame."""
     return choose([ATTACK], [mob], ON_SCREEN, Facing.CLOSEST) is not None
 
 
-# --- on screen, as `MobsHitting` places it ---------------------------------------------
+# --- on screen, as the Pilot's hitting places it--------------------------------------
 
 
 def test_on_screen_exactly_one_client_px_of_overlap_is_in() -> None:

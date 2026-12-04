@@ -113,23 +113,18 @@ from .consumables import MountFood, PetFood, SpeedPill
 from .ensure_mob_still_spawn import CheckMobsStillSpawn
 from .ensure_still_in_map import CheckStillInMap
 from .live_view import LiveView
-from .mobs_hitting import MobsHitting
 from .pilot import Pilot
 from .providers import CHAT_KEYS, CHAT_LINES, FRAME, HANDLE
 from .rebuffs import SoloRebuff
 from .state_snapshot import StateSnapshot
 from .trial_runner import TrialRunner
 
-TRAINING: tuple[type[DecisionMaker], ...] = (
-    Pilot,
-    MobsHitting,
-)
+TRAINING: tuple[type[DecisionMaker], ...] = (Pilot,)
 """The DecisionMakers whose Actions in flight a reply cancels: the character
 stops training to type. A Discord `WRITE` cancels the same (`maple_parser`)."""
 
 GM_STOPS: tuple[type[DecisionMaker], ...] = (
     Pilot,
-    MobsHitting,
     CheckMobsStillSpawn,
     CheckStillInMap,
     SoloRebuff,

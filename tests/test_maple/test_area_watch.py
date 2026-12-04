@@ -1,7 +1,8 @@
 """
 `AreaWatch` (#580): the alert when someone settles in the Hunting Area, the
 Pause it holds on the mob-spawn failsafe meanwhile (D8), the stand-by when
-nothing is left to go for, and the message when they leave.
+nothing is left to go for (a Claim on `DESTINATION` at the character's spot
+until `RESUME`, #710), and the message when they leave.
 
 The Pauses and the Supervisor that holds them are the production ones, and the
 keys are served as a Bot serves them; the presence is scripted, one value per
@@ -12,6 +13,7 @@ are read off the pipe. No game client.
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -19,25 +21,27 @@ import numpy as np
 import pytest
 from pytest_mock import MockerFixture
 
-from botting.core import BotData, WindowProvider, action_names
+from botting.core import BotData, WindowProvider
 from botting.core.supervisor import PauseKind, Supervisor, resolve_pauses
-from botting.screen import Frame
+from botting.screen import Frame, Reading
 from maple.decision_makers import (
     AreaWatch,
     CheckMobsStillSpawn,
-    MobsHitting,
     Pilot,
-    area_watch,
 )
-from maple.decision_makers.area_watch import STAND_BY_AFTER
+from maple.decision_makers.area_watch import STAND_BY_AFTER, STAND_BY_REASON
 from maple.decision_makers.providers import (
     AREA_PRESENCE,
+    DESTINATION,
     FRAME,
     HANDLE,
+    POSITION,
+    WORLD_MAP,
     AreaPresence,
     HuntingAreaProvider,
     PerceptionProvider,
 )
+from maple.screen.position import PositionSource, VirtualPosition
 from maple.telemetry_events import (
     AREA_PLAYER_LEFT,
     AREA_PLAYER_SETTLED,
@@ -49,6 +53,9 @@ SETTLED = AreaPresence(settled=True, others=((0.0, 0.0),), free_share=0.5, insid
 CROWDED = AreaPresence(settled=True, others=((0.0, 0.0),), free_share=0.0, inside=2)
 PIXELS = np.full((4, 6, 3), 9, np.uint8)
 HANDLE_VALUE = 4242
+#: Where the character stands, and where `DESTINATION` points unclaimed.
+HERE = (120.0, -40.0)
+HUNTED = (500.0, 0.0)
 
 
 def _alerts(sent: list[Any]) -> list[Any]:
@@ -89,6 +96,25 @@ class _Bot:
         frame = Frame(PIXELS, (6, 4), 0.0, True, True)
         data.provide(FRAME, object.__new__(PerceptionProvider), lambda: frame)
         data.provide(HANDLE, object.__new__(WindowProvider), lambda: HANDLE_VALUE)
+        data.provide(
+            WORLD_MAP,
+            object.__new__(WORLD_MAP.provider),
+            lambda: SimpleNamespace(minimap=1),
+        )
+        #: Where the character is; None when the position is unsure.
+        self.here: tuple[float, float] | None = HERE
+        data.provide(
+            POSITION,
+            object.__new__(POSITION.provider),
+            self._position,
+            threshold=1e-9,
+        )
+        data.provide(
+            DESTINATION,
+            object.__new__(DESTINATION.provider),
+            lambda: HUNTED,
+            threshold=1e-9,
+        )
         self.data = data
         self.pipe = Mock()
         self.watch = AreaWatch(
@@ -102,12 +128,17 @@ class _Bot:
         self.watch.setup()
         self.rotation = object.__new__(Pilot)
         self.check = object.__new__(CheckMobsStillSpawn)
-        self.hitting = object.__new__(MobsHitting)
         self.supervisor = Supervisor(
             "T",
-            [self.watch, self.rotation, self.check, self.hitting],
+            [self.watch, self.rotation, self.check],
             resolve_pauses([AreaWatch]),
         )
+
+    def _position(self) -> Reading[VirtualPosition]:
+        if self.here is None:
+            return Reading.unsure(0.0, "a stand-in")
+        x, y = self.here
+        return Reading.read(VirtualPosition(x, y, PositionSource.FUSED), 0.0)
 
     async def _wait(self, seconds: float) -> None:
         self.failsafe_paused.append(bool(self.supervisor.held(CheckMobsStillSpawn)))
@@ -128,6 +159,13 @@ class _Bot:
     @property
     def sent(self) -> list[Any]:
         return [call.args[0] for call in self.pipe.send.call_args_list]
+
+    def stand_by(self) -> None:
+        """Crowded for the stand-by time: it stands by."""
+        self.decide(SETTLED, *[CROWDED] * (int(STAND_BY_AFTER) + 5))
+
+    def destination(self) -> object:
+        return self.data.read(DESTINATION)
 
     def events(self, event_type: str) -> list[Any]:
         return [payload for kind, payload in self.emitted if kind == event_type]
@@ -189,21 +227,98 @@ def test_a_cancelled_area_watch_resumed_does_not_alert_twice(bot: _Bot) -> None:
 
 
 def test_it_stands_by_once_nothing_is_left_for_the_stand_by_time(bot: _Bot) -> None:
-    ticks = int(STAND_BY_AFTER)
-    bot.decide(SETTLED, *[CROWDED] * (ticks + 5))
+    """#710: the Pilot is not paused: it still hits what comes into reach."""
+    bot.stand_by()
 
-    standing = [r for r in bot.sent if r.cancel_tasks]
-    [action] = standing
-    assert action.cancel_tasks == action_names(Pilot, "T")
-    assert action.procedure is area_watch._release_movement_keys  # pyright: ignore[reportPrivateUsage]
-    assert action.args == (HANDLE_VALUE,)
-    assert "standing by" in action.discord_request.msg
-    assert np.array_equal(action.discord_request.img, PIXELS)
+    [_, alert] = _alerts(bot.sent)
+    assert "standing by" in alert.discord_request.msg
+    assert "still hits" in alert.discord_request.msg
+    assert np.array_equal(alert.discord_request.img, PIXELS)
+    assert [r.cancel_tasks for r in bot.sent] == [[], []], "no key, no cancel"
     assert bot.events(AREA_STAND_BY) == [{"inside": 2, "free_share": 0.0}]
-    assert bot.paused(Pilot) == [PauseKind.USER]
+    assert bot.paused(Pilot) == []
     assert bot.paused(CheckMobsStillSpawn) == [PauseKind.USER]
-    assert bot.paused(MobsHitting) == []
     assert bot.paused(AreaWatch) == []
+
+
+def test_standing_by_claims_the_destination_at_its_spot_until_resume(
+    bot: _Bot,
+) -> None:
+    bot.stand_by()
+
+    async def scenario() -> None:
+        holding = asyncio.create_task(bot.watch._stand_by_here())  # pyright: ignore[reportPrivateUsage]
+        await asyncio.sleep(0)
+        claim = bot.data.claim_on(DESTINATION)
+        assert claim is not None
+        assert claim.reason == STAND_BY_REASON
+        assert bot.destination() == HERE
+        await asyncio.sleep(0.01)
+        assert not holding.done(), "held until RESUME"
+
+        bot.supervisor.resume_for_user()
+        await asyncio.wait_for(holding, 1.0)
+
+    asyncio.run(scenario())
+
+    assert bot.data.claim_on(DESTINATION) is None
+    assert bot.destination() == HUNTED
+    assert bot.paused(CheckMobsStillSpawn) == []
+    # The next decision of the loop does nothing.
+    asyncio.run(bot.watch._stand_by_here())  # pyright: ignore[reportPrivateUsage]
+    assert bot.data.claim_on(DESTINATION) is None
+
+
+def test_a_resume_while_area_watch_was_paused_ends_the_stand_by(bot: _Bot) -> None:
+    """A GM's line paused it, its Claim went with the loop; RESUME came then."""
+    bot.stand_by()
+    bot.supervisor.resume_for_user()
+
+    asyncio.run(bot.watch._stand_by_here())  # pyright: ignore[reportPrivateUsage]
+
+    assert bot.data.claim_on(DESTINATION) is None
+
+
+def test_a_cancelled_stand_by_releases_its_claim_and_takes_it_again(
+    bot: _Bot,
+) -> None:
+    """Paused (a GM's line): released; running again: claimed where it is now."""
+    bot.stand_by()
+
+    async def hold_then_cancel() -> None:
+        holding = asyncio.create_task(bot.watch._stand_by_here())  # pyright: ignore[reportPrivateUsage]
+        await asyncio.sleep(0)
+        holding.cancel()
+        await asyncio.gather(holding, return_exceptions=True)
+
+    asyncio.run(hold_then_cancel())
+    assert bot.data.claim_on(DESTINATION) is None
+
+    bot.here = (130.0, -40.0)
+    assert asyncio.run(_claimed_now(bot)) == (130.0, -40.0)
+
+
+async def _claimed_now(bot: _Bot) -> object:
+    """Start the stand-by loop's decision, and stop it once it claims: what
+    `DESTINATION` served meanwhile."""
+    holding = asyncio.create_task(bot.watch._stand_by_here())  # pyright: ignore[reportPrivateUsage]
+    await asyncio.sleep(0)
+    assert bot.data.claim_on(DESTINATION) is not None
+    served = bot.destination()
+    holding.cancel()
+    await asyncio.gather(holding, return_exceptions=True)
+    return served
+
+
+def test_an_unsure_position_claims_nothing_until_the_next_decision(
+    bot: _Bot,
+) -> None:
+    bot.stand_by()
+    bot.here = None
+
+    asyncio.run(bot.watch._stand_by_here())  # pyright: ignore[reportPrivateUsage]
+
+    assert bot.data.claim_on(DESTINATION) is None
 
 
 def test_it_does_not_stand_by_before_the_stand_by_time(bot: _Bot) -> None:
@@ -273,10 +388,8 @@ def test_with_no_discord_config_it_sends_no_request_and_does_the_rest(
     assert len(bot.events(AREA_PLAYER_SETTLED)) == 1
     assert len(bot.events(AREA_STAND_BY)) == 1
     assert len(bot.events(AREA_PLAYER_LEFT)) == 1
-    assert [r.cancel_tasks for r in bot.sent] == [action_names(Pilot, "T")], (
-        "the release of the keys still goes"
-    )
-    assert bot.paused(Pilot) == [PauseKind.USER]
+    assert bot.sent == [], "no input either"
+    assert bot.paused(Pilot) == []
 
 
 def test_with_no_one_settled_it_does_nothing(bot: _Bot) -> None:
@@ -286,11 +399,12 @@ def test_with_no_one_settled_it_does_nothing(bot: _Bot) -> None:
     assert bot.emitted == []
 
 
-def test_what_it_pauses_and_cancels_is_declared() -> None:
-    assert AreaWatch.pauses == (Pilot, CheckMobsStillSpawn)
-    assert AreaWatch.cancels == (Pilot,)
-    assert resolve_pauses([AreaWatch])[AreaWatch] == {Pilot, CheckMobsStillSpawn}
-    assert AreaWatch.reads == (AREA_PRESENCE, FRAME, HANDLE)
+def test_what_it_pauses_steers_and_cancels_is_declared() -> None:
+    assert AreaWatch.pauses == (CheckMobsStillSpawn,)
+    assert AreaWatch.cancels == ()
+    assert AreaWatch.steers == (DESTINATION,)
+    assert resolve_pauses([AreaWatch])[AreaWatch] == {CheckMobsStillSpawn}
+    assert AreaWatch.reads == (AREA_PRESENCE, FRAME, HANDLE, WORLD_MAP, POSITION)
 
 
 def test_the_stand_by_time_is_180_seconds() -> None:

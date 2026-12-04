@@ -410,7 +410,7 @@ def test_exit_survives_a_teardown_step_that_raises(
 
 # --- A DecisionMaker's crash ---------------------------------------------------
 
-CRASH = DecisionMakerCrashed("MobsHitting(Tester)", RuntimeError("boom"))
+CRASH = DecisionMakerCrashed("Pilot(Tester)", RuntimeError("boom"))
 
 
 def test_the_engine_names_the_crashed_decision_maker_and_carries_its_handles(
@@ -432,7 +432,7 @@ def test_the_engine_names_the_crashed_decision_maker_and_carries_its_handles(
     assert sent == EngineFailure(
         engine="Engine(A, C, B)",
         error=f"DecisionMakerCrashed: {CRASH}",
-        decision_maker="MobsHitting(Tester)",
+        decision_maker="Pilot(Tester)",
         handles=(11, 22),
     )
 
@@ -448,7 +448,7 @@ def test_the_listener_releases_the_movement_keys_of_each_handle_before_it_ends(
     failure = EngineFailure(
         engine="Engine(Tester)",
         error=f"DecisionMakerCrashed: {CRASH}",
-        decision_maker="MobsHitting(Tester)",
+        decision_maker="Pilot(Tester)",
         handles=(11, 22),
     )
     engine_side, listener_side = multiprocessing.Pipe()
@@ -497,7 +497,7 @@ def test_one_discord_message_names_the_crashed_decision_maker_and_the_error(
     failure = EngineFailure(
         engine="Engine(Tester)",
         error=f"DecisionMakerCrashed: {CRASH}",
-        decision_maker="MobsHitting(Tester)",
+        decision_maker="Pilot(Tester)",
         handles=(HANDLE,),
     )
 
@@ -527,5 +527,5 @@ def test_one_discord_message_names_the_crashed_decision_maker_and_the_error(
         for c in manager.peripherals.pipe_main_proc.send.call_args_list  # pyright: ignore[reportAttributeAccessIssue]
     ]
     assert message.startswith("Error in Listener(Engine(Tester)): ")
-    assert "MobsHitting(Tester)" in message
+    assert "Pilot(Tester)" in message
     assert "RuntimeError: boom" in message

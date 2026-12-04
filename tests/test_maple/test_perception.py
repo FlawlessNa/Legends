@@ -29,7 +29,7 @@ from botting.screen import Frame, Reading, capture
 from maple.decision_makers import (
     CheckMobsStillSpawn,
     ensure_mob_still_spawn,
-    mobs_hitting,
+    hitting,
     perception,
 )
 from maple.decision_makers.perception import Observation
@@ -246,7 +246,7 @@ def test_n_observations_run_each_model_n_times_and_reads_between_run_none(
 
 def test_the_detection_helpers_callers_take_the_observations_mobs() -> None:
     """Only perception detects mobs: the four that did take its Observation."""
-    for module in (mobs_hitting, hunting_area, smart, ensure_mob_still_spawn):
+    for module in (hitting, hunting_area, smart, ensure_mob_still_spawn):
         assert not hasattr(module, "get_mobs_positions_in_img"), module.__name__
     assert hasattr(perception, "get_mobs_positions_in_img")
 
@@ -405,7 +405,7 @@ def test_the_last_box_found_is_kept_when_nothing_reads_it(
     monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, released: list[_Rig]
 ) -> None:
     """
-    `MobsHitting` and the smart source fall back on `peek(ON_SCREEN_POSITION)`
+    The Pilot's hitting and the smart source fall back on `peek(ON_SCREEN_POSITION)`
     when an Observation has no box, and only peek it: each Observation's box
     is kept as it is published, by the task or by a refresh.
     """

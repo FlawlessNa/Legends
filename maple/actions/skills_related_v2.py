@@ -17,13 +17,19 @@ def cast_skill(
     skill: Skill,
     direction: str | None = None,
     initial_state: controller.InputState | None = None,
+    facing: str | None = None,
 ) -> controller.KeyboardInputWrapper:
     """
     Casts a skill with the automated repeat feature (focused).
     :param handle:
     :param ign:
     :param skill:
-    :param direction:
+    :param direction: The side the cast faces, tapped before it unless the
+        character already faces it; None for no side (a two-sided attack).
+    :param facing: The way the character faces now: the last ``left`` or
+        ``right`` keydown the client got (the Held-Keys Ledger's, which Main
+        Process publishes), or None when unknown. When it is `direction`, the
+        facing tap presses nothing (#710).
     :param initial_state: The keyboard state before the cast - movement keys held,
         typematic owner and how long it has owned - instead of querying the live state.
         Only Main Process owns a Held-Keys Ledger to query, so any caller compiling
@@ -42,7 +48,9 @@ def cast_skill(
         structure.append("down", "keyup", 0.1)
 
     if direction:
-        if direction in held_keys:
+        # Already facing it: no tap, and a held `direction` goes up with the rest.
+        tap = direction != facing
+        if tap and direction in held_keys:
             held_keys.remove(direction)
         if held_keys:
             ups: list[controller.EVENTS] = ["keyup"] * len(held_keys)
@@ -51,8 +59,9 @@ def cast_skill(
                 ups,
                 next(controller.random_delay),
             )
-        structure.append(direction, "keydown", 2 * next(controller.random_delay))
-        structure.append(direction, "keyup", next(controller.random_delay))
+        if tap:
+            structure.append(direction, "keydown", 2 * next(controller.random_delay))
+            structure.append(direction, "keyup", next(controller.random_delay))
 
     # The cast window opens where the fill does, not where the sequence does. `fill`'s
     # limit is an *absolute* sequence duration, so passing `animation_time` raw spent
@@ -93,8 +102,16 @@ def cast_skill_compiler(
     ActionRequest is composed. Lets a skill cast be compiled at dispatch, against the
     ledger, the same way a movement is. `correlation_id` is the `_decide()` call's,
     baked into the partial and stamped on the sequence for its key records (#538).
+
+    The facing is read from the Held-Keys Ledger here, at dispatch, so the facing
+    tap sees the last direction key delivered before the cast, not the one an
+    Engine saw published when it decided. Compiled anywhere the ledger never
+    recorded a keydown for `handle` (offline), it is unknown, and the tap is sent.
     """
-    structure = cast_skill(handle, ign, skill, direction, initial_state=initial_state)
+    facing = controller.HeldKeysLedger.facing(handle)
+    structure = cast_skill(
+        handle, ign, skill, direction, initial_state=initial_state, facing=facing
+    )
     structure.correlation_id = correlation_id
     return structure
 
