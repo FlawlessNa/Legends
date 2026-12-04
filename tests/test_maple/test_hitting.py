@@ -1,6 +1,6 @@
 """
-The Pilot's hitting (`hitting.Hitting`, #710; before it MobsHitting's, #638, spec
-#631 § 4 "On screen" and § 6): which attack an Observation offers and which way
+The Pilot's hitting (`hitting.Hitting`, #710; before it, the DecisionMaker that
+hit mobs, #638, spec #631 § 4 "On screen" and § 6): which attack an Observation offers and which way
 it faces, the cast it builds, and what it records. The order a decision takes,
 and the cast's Action, are the Pilot's (`test_pilot.py`).
 
