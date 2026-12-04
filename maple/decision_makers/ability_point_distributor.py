@@ -145,7 +145,7 @@ class AbilityPointDistributor(DecisionMaker):
         )
         validated_action = ActionWithValidation(
             self.pipe,
-            lambda: menu.get_available_ap(handle, self.read(FRAME).pixels) == 0,
+            lambda: self.refresh(AVAILABLE_AP) == 0,
             self.condition,
             60.0,
             correlation_id=self.correlation_id,
