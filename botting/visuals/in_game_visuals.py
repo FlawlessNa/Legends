@@ -278,6 +278,8 @@ def _same_args(
     the same array, or one with the same pixels. Compared, never hashed: a
     hash read every byte of the 6 MB frame on each call, a cache hit included
     (about 3 ms, twice a pass, #721), where the same array is answered at once.
+    The same array is a hit without a look at its pixels: this relies on frames
+    never being written to in place, nor a capture buffer reused.
     """
     if last is None or last[1] != threshold:
         return False

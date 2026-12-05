@@ -313,17 +313,26 @@ def _repeats(frame: Frame, last: Frame) -> bool:
 
 async def fresh_observation(decider: DecisionMaker) -> Observation:
     """
-    An Observation of a frame captured after this call, as `refresh(FRAME)`
-    gives, awaited while the loop runs (#721): the task's next one, or the one
-    after. For a decision that must see the effect of what it just did; one
-    that polls reads the latest (`OBSERVATION`, `FRAME`).
+    An Observation of what the screen shows after this call, as `refresh(FRAME)`
+    gives, awaited while the loop runs (#721): the first captured after it, or
+    else the second announced after it. For a decision that must see the effect
+    of what it just did; one that polls reads the latest (`OBSERVATION`,
+    `FRAME`).
+
+    The second announced is always of a grab made after this call, since the
+    pass that made it began after it: when it repeats the last frame, which
+    keeps its old `captured_at`, the screen had not changed by then. Waiting
+    for a newer `captured_at` instead would wait for ever on a client that
+    shows no new frame (review of #725), so this waits two passes at most.
 
     `decider` reads `OBSERVATION` and awaits `OBSERVATION_READY`.
     """
     since = time.monotonic()
     latest = decider.peek(OBSERVATION)
-    while latest is None or latest.captured_at < since:
+    if latest is None or latest.captured_at < since:
         latest = await decider.wait_for(OBSERVATION_READY)
+        if latest.captured_at < since:
+            latest = await decider.wait_for(OBSERVATION_READY)
     return latest
 
 

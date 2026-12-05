@@ -200,10 +200,11 @@ def _checks(check: CheckStillInMap) -> bool:
     return check._perform_check(check.read(FRAME))  # pyright: ignore[reportPrivateUsage]
 
 
-def _deciding(check: CheckStillInMap) -> int:
+def _deciding(check: CheckStillInMap, limit: float = 10.0) -> int:
     """
     One decision of `check`, with the perception task running beside it, as a
-    Bot runs it; how many times a 10 ms ticker ran on the loop meanwhile.
+    Bot runs it; how many times a 10 ms ticker ran on the loop meanwhile. A
+    decision still running after `limit` seconds raises `TimeoutError`.
     """
     assert check.data.providers is not None
     perceiving = check.data.providers.get(PerceptionProvider)
@@ -218,7 +219,7 @@ def _deciding(check: CheckStillInMap) -> int:
     async def scenario() -> None:
         tasks = [asyncio.create_task(perceiving.run()), asyncio.create_task(ticker())]
         try:
-            await check._decide()  # pyright: ignore[reportPrivateUsage]
+            await asyncio.wait_for(check._decide(), limit)  # pyright: ignore[reportPrivateUsage]
         finally:
             for task in tasks:
                 task.cancel()
@@ -338,6 +339,28 @@ def test_off_the_map_after_recovering_it_stops_the_same_classes_until_resume(
         reason=f"not on {MAP_ID}",
     )
     reacted.assert_called_once_with("advanced")
+
+
+def test_on_a_screen_that_never_changes_the_check_after_recovering_still_ends(
+    client: _Client, pipe: MockType, mocker: MockerFixture
+) -> None:
+    """
+    A frozen client shows no new frame: each grab repeats the last copy, which
+    keeps its old `captured_at`. The check after the recovery takes the
+    Observation the screen gave after it anyway, and pauses (#721, review of
+    #725): it must not wait for ever for a frame captured after it.
+    """
+    check = _check(client, pipe, _minimap(OTHER_CANVAS), MAP_ID)
+    client.shown = dataclasses.replace(
+        client.shown, fresh=False, captured_at=time.monotonic() - 1.0
+    )
+    mocker.patch.object(check, "_recovery")
+    paused = mocker.patch.object(check, "pause_for_user")
+    mocker.patch.object(check._reactions, "react")
+
+    _deciding(check, limit=5.0)
+
+    paused.assert_called_once()
 
 
 def test_back_on_the_map_after_recovering_it_pauses_nothing(
