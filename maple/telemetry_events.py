@@ -698,6 +698,18 @@ class PerceptionRatePayload(TypedDict):
     age_max_ms: float
     #: How many showed a mob.
     with_mobs: int
+    #: How long each stage of making one took, by stage, in the order made:
+    #: `capture`, then `perceive`'s `minimap`, `chat`, `camera`, `position`
+    #: (the rest of the position read: the character finder and its model),
+    #: `on_screen` and `mobs` (#721). The median and the longest.
+    stage_median_ms: dict[str, float]
+    stage_max_ms: dict[str, float]
+    #: What kept one from being made at once and published as soon as made:
+    #: `worker`, a pass already running in the worker (the task's, or a
+    #: refresh's), and `loop`, the event loop busy when it was done. The
+    #: median and the longest. A gap is about a pass and these.
+    wait_median_ms: dict[str, float]
+    wait_max_ms: dict[str, float]
 
 
 #: The ``MovementTypes`` names whose ``components`` length is a distance; every

@@ -113,7 +113,8 @@ virtual px on `WORLD_MAP`:
   `OBSERVATION`, `FRAME`, `POSITION` and `ON_SCREEN_POSITION` are served from
   the latest one. Don't run a model or read the fusion anywhere else: take
   the Observation's mobs, Camera and position. `refresh(FRAME)` waits for an
-  Observation of a frame captured after the call.
+  Observation of a frame captured after the call and blocks the loop for it;
+  a decision loop awaits `fresh_observation` instead (#721).
 - `ON_SCREEN_POSITION`, the box the Pilot's hitting and the `smart` source act on,
   is the Observation's: the box of the character a `fused` read chose (`Fusion.box`: the
   model's box, or our tag's text just under the feet). Otherwise it is the

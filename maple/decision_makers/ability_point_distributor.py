@@ -97,8 +97,11 @@ class AbilityPointDistributor(DecisionMaker):
             self._prev_level = level
 
     def _level(self) -> int | None:
-        """The level on the status bar now, or `None` when it can't be read."""
-        self.refresh(FRAME)
+        """
+        The level on the status bar of the latest Observation, or `None` when it
+        can't be read. Not a frame captured now: a refresh would block the loop
+        for a pass or two (#721), and a level up is seen on the next cycle.
+        """
         reading = self.refresh(STATUS_BAR_READING)
         if reading.status is not Status.READ:
             # Logged once per change, not on every decision.

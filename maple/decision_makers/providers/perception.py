@@ -16,9 +16,10 @@ import asyncio
 import concurrent.futures
 import statistics
 import time
+from dataclasses import dataclass, field
 from typing import Any
 
-from botting.core import HANDLE, Key, Provider, Signal
+from botting.core import HANDLE, DecisionMaker, Key, Provider, Signal
 from botting.screen import Frame, frame_source
 from maple.decision_makers.perception import (
     Observation,
@@ -36,6 +37,28 @@ from .screen_readers import CHAT_READER, MINIMAP_READER
 
 #: Announced with each new Observation, once it is served.
 OBSERVATION_READY: Signal[Observation] = Signal("observation_ready")
+
+
+@dataclass(frozen=True)
+class _Pass:
+    """
+    One Observation as the worker made it, and how long that took.
+
+    :ivar observation: The Observation.
+    :ivar took: Seconds from the capture's start to the Observation.
+    :ivar stages: Seconds each stage of it took: the capture, then
+        `perceive`'s.
+    :ivar waited: Seconds it waited for the worker once asked for: a pass
+        already running there, for the task's or a refresh's.
+    :ivar ended: When it was made, on `time.monotonic()`; its wait for the
+        loop to publish it is counted from there.
+    """
+
+    observation: Observation
+    took: float
+    stages: dict[str, float]
+    waited: float
+    ended: float = field(default_factory=time.monotonic)
 
 
 class PerceptionProvider(Provider):
@@ -57,7 +80,10 @@ class PerceptionProvider(Provider):
     **A `refresh`** of `OBSERVATION`, or of a key that follows it (`FRAME`,
     `ON_SCREEN_POSITION`, `POSITION`), waits on the loop for an Observation
     the worker makes from a frame captured after the call, and publishes it.
-    It blocks the loop for that pass, as a refresh of the frame always has.
+    It blocks the loop for the pass in flight and its own, so a decision loop
+    reads the latest, or awaits one with `fresh_observation` (#721): only a
+    synchronous update or predicate, run right after its own key, still
+    refreshes.
 
     **Each Observation's box is kept** in `ON_SCREEN_POSITION` as it is
     published, found or not, so `peek(ON_SCREEN_POSITION)` is the last box
@@ -139,39 +165,46 @@ class PerceptionProvider(Provider):
         loop = asyncio.get_running_loop()
         try:
             while True:
-                made, took = await loop.run_in_executor(self._worker, self._next)
-                self._publish(made, took)
+                made = await loop.run_in_executor(
+                    self._worker, self._next, time.monotonic()
+                )
+                self._publish(made)
         finally:
             self._worker.shutdown(wait=False, cancel_futures=True)
 
-    def _next(self) -> tuple[Observation, float]:
+    def _next(self, asked: float) -> _Pass:
         """In the worker: the next Observation, after a rest if the last frame
         couldn't be trusted."""
         last = self._made
         if last is not None and not last.frame.ok:
             time.sleep(self.UNTRUSTED_REST)
-        return self._pass()
+        return self._pass(asked)
 
     def _fresh(self) -> Observation:
         """
         `OBSERVATION`'s update: an Observation of a frame captured now, made by
         the worker while the loop waits, and announced.
         """
-        made, took = self._worker.submit(self._pass).result()
-        self._keep_box(made)
-        self._record(made, took)
+        made = self._worker.submit(self._pass, time.monotonic()).result()
+        self._keep_box(made.observation)
+        self._record(made)
         if self._signals is not None:  # a Provider built alone has none
-            self.announce(OBSERVATION_READY, made)
-        return made
+            self.announce(OBSERVATION_READY, made.observation)
+        return made.observation
 
-    def _pass(self) -> tuple[Observation, float]:
-        """In the worker: capture a new frame and perceive it; with the seconds
-        that took."""
-        began = time.perf_counter()
+    def _pass(self, asked: float) -> _Pass:
+        """
+        In the worker: capture a new frame and perceive it, timing each stage.
+
+        :param asked: When the pass was asked for, on `time.monotonic()`.
+        """
+        began = time.monotonic()
+        clock = time.perf_counter()
         frame = self._capture()
-        made = perceive(frame, self._senses, self._made)
+        stages = {"capture": time.perf_counter() - clock}
+        made = perceive(frame, self._senses, self._made, stages)
         self._made = made
-        return made, time.perf_counter() - began
+        return _Pass(made, time.perf_counter() - clock, stages, began - asked)
 
     def _capture(self) -> Frame:
         """In the worker: a frame that isn't the last one again, unless the
@@ -187,16 +220,17 @@ class PerceptionProvider(Provider):
             frame = source.grab(handle)
         return frame
 
-    def _publish(self, made: Observation, took: float) -> None:
+    def _publish(self, made: _Pass) -> None:
         """On the loop: serve and announce `made`, unless a refresh served a
         newer one meanwhile."""
+        observation = made.observation
         current = self.data.peek(OBSERVATION)
-        if current is not None and current.captured_at > made.captured_at:
+        if current is not None and current.captured_at > observation.captured_at:
             return
-        self.store(OBSERVATION, made)
-        self._keep_box(made)
-        self._record(made, took)
-        self.announce(OBSERVATION_READY, made)
+        self.store(OBSERVATION, observation)
+        self._keep_box(observation)
+        self._record(made)
+        self.announce(OBSERVATION_READY, observation)
 
     def _keep_box(self, made: Observation) -> None:
         """
@@ -209,19 +243,25 @@ class PerceptionProvider(Provider):
 
     # --- perception.rate -----------------------------------------------------------
 
-    def _record(self, made: Observation, took: float) -> None:
-        """Count `made` in the window, and emit the window once it is over."""
+    def _record(self, made: _Pass) -> None:
+        """On the loop, as `made` is published: count it in the window, and
+        emit the window once it is over."""
         now = time.monotonic()
+        observation = made.observation
         window = self._window
         if window.last_at is not None:
-            window.gaps.append(made.captured_at - window.last_at)
-        window.last_at = made.captured_at
-        window.passes.append(took)
-        window.ages.append(now - made.captured_at)
-        window.with_mobs += bool(made.mobs)
+            window.gaps.append(observation.captured_at - window.last_at)
+        window.last_at = observation.captured_at
+        window.passes.append(made.took)
+        window.ages.append(now - observation.captured_at)
+        window.with_mobs += bool(observation.mobs)
+        for stage, seconds in made.stages.items():
+            window.stages.setdefault(stage, []).append(seconds)
+        window.waits["worker"].append(made.waited)
+        window.waits["loop"].append(now - made.ended)
         if now - window.since >= self.RATE_WINDOW:
             self.emit(PERCEPTION_RATE, window.payload())
-            self._window = _RateWindow(now, last_at=made.captured_at)
+            self._window = _RateWindow(now, last_at=observation.captured_at)
 
 
 class _RateWindow:
@@ -235,6 +275,8 @@ class _RateWindow:
         self.passes: list[float] = []
         self.ages: list[float] = []
         self.with_mobs = 0
+        self.stages: dict[str, list[float]] = {}
+        self.waits: dict[str, list[float]] = {"worker": [], "loop": []}
 
     def payload(self) -> PerceptionRatePayload:
         return {
@@ -245,6 +287,10 @@ class _RateWindow:
             "age_median_ms": _ms(statistics.median(self.ages)),
             "age_max_ms": _ms(max(self.ages)),
             "with_mobs": self.with_mobs,
+            "stage_median_ms": _medians(self.stages),
+            "stage_max_ms": _maxima(self.stages),
+            "wait_median_ms": _medians(self.waits),
+            "wait_max_ms": _maxima(self.waits),
         }
 
 
@@ -252,9 +298,42 @@ def _ms(seconds: float) -> float:
     return round(seconds * 1000, 1)
 
 
+def _medians(times: dict[str, list[float]]) -> dict[str, float]:
+    return {name: _ms(statistics.median(each)) for name, each in times.items()}
+
+
+def _maxima(times: dict[str, list[float]]) -> dict[str, float]:
+    return {name: _ms(max(each)) for name, each in times.items()}
+
+
 def _repeats(frame: Frame, last: Frame) -> bool:
     """Whether `frame` is `last` again: a copy of an unchanged screen."""
     return not frame.fresh and frame.captured_at <= last.captured_at
+
+
+async def fresh_observation(decider: DecisionMaker) -> Observation:
+    """
+    An Observation of what the screen shows after this call, as `refresh(FRAME)`
+    gives, awaited while the loop runs (#721): the first captured after it, or
+    else the second announced after it. For a decision that must see the effect
+    of what it just did; one that polls reads the latest (`OBSERVATION`,
+    `FRAME`).
+
+    The second announced is always of a grab made after this call, since the
+    pass that made it began after it: when it repeats the last frame, which
+    keeps its old `captured_at`, the screen had not changed by then. Waiting
+    for a newer `captured_at` instead would wait for ever on a client that
+    shows no new frame (review of #725), so this waits two passes at most.
+
+    `decider` reads `OBSERVATION` and awaits `OBSERVATION_READY`.
+    """
+    since = time.monotonic()
+    latest = decider.peek(OBSERVATION)
+    if latest is None or latest.captured_at < since:
+        latest = await decider.wait_for(OBSERVATION_READY)
+        if latest.captured_at < since:
+            latest = await decider.wait_for(OBSERVATION_READY)
+    return latest
 
 
 #: The latest Observation: what every DecisionMaker takes from the client.

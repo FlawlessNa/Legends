@@ -16,7 +16,7 @@ class QuickSlotsProvider(Provider):
     quick slots reader.
 
     It is read once at setup, then only when a consumer refreshes it, as
-    `STATUS_BAR_READING` is: `FRAME`, then `QUICK_SLOTS_READING`.
+    `STATUS_BAR_READING` is.
     """
 
     needs = (FRAME, QUICK_SLOTS_READER)

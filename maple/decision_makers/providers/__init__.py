@@ -121,6 +121,7 @@ from .perception import (
     OBSERVATION_READY,
     ON_SCREEN_POSITION,
     PerceptionProvider,
+    fresh_observation,
 )
 from .profile import (
     CALIBRATION,
@@ -234,6 +235,7 @@ __all__ = [
     "StatusBarProvider",
     "Target",
     "actionable",
+    "fresh_observation",
     "pathing",
     "position_or_unsure",
     "wander",

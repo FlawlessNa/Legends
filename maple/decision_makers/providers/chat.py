@@ -17,7 +17,8 @@ class ChatProvider(Provider):
     Bot's one chat reader.
 
     Neither is read at setup, nor ever refreshed on its own: a consumer
-    refreshes `FRAME`, then the key. Each refresh of `CHAT_LINES` returns only
+    refreshes the key, on the latest Observation's frame or on one it
+    refreshed (`FRAME`). Each refresh of `CHAT_LINES` returns only
     the lines new since the one before, so one DecisionMaker reads them.
     """
 

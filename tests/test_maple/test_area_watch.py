@@ -94,7 +94,14 @@ class _Bot:
             threshold=1e-9,  # read afresh each time
         )
         frame = Frame(PIXELS, (6, 4), 0.0, True, True)
-        data.provide(FRAME, object.__new__(PerceptionProvider), lambda: frame)
+        #: How many times the frame was captured: once, when it is provided.
+        self.captures = 0
+
+        def capture() -> Frame:
+            self.captures += 1
+            return frame
+
+        data.provide(FRAME, object.__new__(PerceptionProvider), capture)
         data.provide(HANDLE, object.__new__(WindowProvider), lambda: HANDLE_VALUE)
         data.provide(
             WORLD_MAP,
@@ -190,6 +197,15 @@ def test_when_someone_settles_it_alerts_once_with_the_game_window(bot: _Bot) -> 
     assert bot.events(AREA_PLAYER_SETTLED) == [{"inside": 1, "free_share": 0.5}]
     assert len(bot.sent) == 1, "the alert is the only Action: no key, no cancel"
     assert alert.cancel_tasks == []
+
+
+def test_the_alert_shows_the_latest_frame_and_captures_nothing(bot: _Bot) -> None:
+    """A refresh would block the loop for a pass or two (#721): the alert
+    shows the latest Observation's frame, a gap old at most."""
+    bot.decide(SETTLED, SETTLED, SETTLED, SETTLED)
+
+    assert len(_alerts(bot.sent)) == 1
+    assert bot.captures == 1
 
 
 def test_it_alerts_again_for_the_next_player_who_settles(bot: _Bot) -> None:
