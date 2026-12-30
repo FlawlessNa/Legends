@@ -361,6 +361,7 @@ def compile_movements(
     clock: Callable[[], float] = time.monotonic,
     correlation_id: str | None = None,
     climb_top_margin: float = CLIMB_TOP_MARGIN,
+    input_latency: float = 0.0,
 ) -> KeyboardInputWrapper | None:
     """
     Compiles a Movement Plan into an Input Sequence.
@@ -400,12 +401,18 @@ def compile_movements(
         carry it (#538). It changes no Step.
     :param climb_top_margin: Virtual px a climb that tops out holds `up` past
         the top for, at the climb speed (#722).
+    :param input_latency: Seconds added to the read's age (`read_at`): the
+        screen shows the client late, and the client acts on a key late, so
+        the character is that much further along than the capture time says.
+        Ignored with no `read_at`.
     :return: The Input Sequence, or None when the plan compiles to nothing.
     :raises ValueError: A jump carries no `duration`, a drop grabs a rope, or a
         teleport is planned with no teleport skill.
     """
     climb = speed if climb_speed is None else climb_speed
-    since_read = None if read_at is None else max(0.0, clock() - read_at)
+    since_read = (
+        None if read_at is None else max(0.0, clock() - read_at) + input_latency
+    )
     structure = None
     # Components compiled ahead of the plan's own (`_walk_back`): every Step
     # keeps the index of the plan's component it serves, its Provenance.

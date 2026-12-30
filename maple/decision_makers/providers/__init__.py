@@ -125,6 +125,7 @@ from .perception import (
 )
 from .profile import (
     CALIBRATION,
+    INPUT_LATENCY,
     PROFILE_JUMP_MULTIPLIER,
     PROFILE_SPEED_MULTIPLIER,
     ProfileProvider,
@@ -170,6 +171,7 @@ __all__ = [
     "GAME_PHYSICS",
     "HANDLE",
     "HUNTING_AREA",
+    "INPUT_LATENCY",
     "INVENTORY_MENU",
     "INVENTORY_MENU_ACTIVE_TAB",
     "INVENTORY_MENU_DISPLAYED",

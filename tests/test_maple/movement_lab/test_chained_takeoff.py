@@ -587,3 +587,28 @@ def test_a_cut_far_enough_from_the_edge_jump_is_made_at_the_cap() -> None:
     assert cut.duration == pytest.approx(0.3, abs=0.01)
     # With no read time there is nothing to judge the next plan by: as before.
     assert no_read.duration == pytest.approx(0.3, abs=0.01)
+
+
+@pytest.mark.parametrize("rope", [False, True], ids=["platform", "rope"])
+def test_the_input_latency_leads_a_jump_walked_into_by_its_walk(rope: bool) -> None:
+    # The character walks right into a jump onto a rope, from a read 0.1 s
+    # old. The client lags the read by a further 0.07 s (`input_latency`): the
+    # character is that much further along, so the jump key goes down that
+    # much sooner than with the read's age alone.
+    plan = (_WALK, _jump(MovementTypes.JUMP_RIGHT, rope=rope), _END)
+
+    def press(input_latency: float) -> float:
+        sequence = compile_movements(
+            InputState(frozenset({"right"}), None, 1.0),
+            movements=plan,
+            handle=corpus.LAB_HANDLE,
+            ign=corpus.LAB_IGN,
+            speed=PHYSICS.walk_speed,
+            read_at=0.0,
+            clock=lambda: 0.1,
+            input_latency=input_latency,
+        )
+        assert sequence is not None
+        return _press_time(sequence)
+
+    assert press(0.0) - press(0.07) == pytest.approx(0.07, abs=controller.OVERHEAD * 2)

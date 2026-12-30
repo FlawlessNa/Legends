@@ -62,7 +62,12 @@ from .destination import DESTINATION
 from .map import GAME_PHYSICS, WORLD_MAP
 from .menus import JUMP_MULTIPLIER, SPEED_MULTIPLIER
 from .minimap import POSITION
-from .profile import CALIBRATION, PROFILE_JUMP_MULTIPLIER, PROFILE_SPEED_MULTIPLIER
+from .profile import (
+    CALIBRATION,
+    INPUT_LATENCY,
+    PROFILE_JUMP_MULTIPLIER,
+    PROFILE_SPEED_MULTIPLIER,
+)
 from .skills import SKILLS
 
 logger = logging.getLogger(f"{PARENT_LOG}.{__name__}")
@@ -95,6 +100,7 @@ class PathingProvider(Provider):
         PROFILE_SPEED_MULTIPLIER,
         PROFILE_JUMP_MULTIPLIER,
         CALIBRATION,
+        INPUT_LATENCY,
     )
 
     def __init__(
@@ -294,6 +300,7 @@ class PathingProvider(Provider):
             walk_acceleration=physics.walk_acceleration,
             walk_deceleration=physics.walk_deceleration,
             read_at=read_at if lead else None,
+            input_latency=self.read(INPUT_LATENCY),
             correlation_id=correlation_id,
         )
 
